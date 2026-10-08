@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Volleyball Performance Analyzer</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="/static/vendor/lucide.min.js" defer></script>
+    <script type="module" src="/static/app.js"></script>
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="brand">
+        <i data-lucide="volleyball"></i>
+        <div>
+          <h1>AI Volleyball Performance Analyzer</h1>
+          <span>VIDEO WORKSPACE <b>2.0</b></span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="local-status"><span></span>Local workspace</span
+        ><button id="new-video" class="quiet">
+          <i data-lucide="plus"></i>New video</button
+        ><a id="bundle" class="button primary" hidden
+          ><i data-lucide="download"></i>Export analysis</a
+        >
+      </div>
+    </header>
+    <div class="layout">
+      <aside class="sidebar">
+        <p class="eyebrow">MATCH WORKSPACE</p>
+        <nav class="steps" aria-label="Analysis steps">
+          <button data-view="setup" class="active">
+            <span>01</span> Court calibration<i
+              data-lucide="check"
+              class="step-check"
+              hidden
+            ></i>
+          </button>
+          <button data-view="roster" disabled>
+            <span>02</span> Team roster
+          </button>
+          <button data-view="analysis" disabled>
+            <span>03</span> Analysis &amp; review
+          </button>
+        </nav>
+        <section class="clip-info">
+          <i data-lucide="film"></i
+          ><strong id="clip-name">No video selected</strong
+          ><span id="clip-meta">Back-view, fixed-camera footage</span>
+        </section>
+        <details open class="settings">
+          <summary>
+            Detection settings<i data-lucide="sliders-horizontal"></i>
+          </summary>
+          <label
+            >Player model<select id="player-model">
+              <option value="yolo26s.pt">YOLO26 Small</option>
+              <option value="yolov8n.pt">YOLOv8 Nano (faster)</option>
+              <option value="custom/local">Local player weights</option>
+            </select></label
+          >
+          <label
+            >Tracker<select id="tracker">
+              <option value="botsort">BoT-SORT + appearance</option>
+              <option value="bytetrack">ByteTrack</option>
+            </select></label
+          >
+          <label
+            >Player threshold <output id="confidence-value">0.35</output
+            ><input
+              id="confidence"
+              type="range"
+              min="0.1"
+              max="0.9"
+              step="0.05"
+              value="0.35"
+          /></label>
+          <label
+            >Ball threshold <output id="ball-confidence-value">0.20</output
+            ><input
+              id="ball-confidence"
+              type="range"
+              min="0.05"
+              max="0.9"
+              step="0.05"
+              value="0.2"
+          /></label>
+          <label class="check-label"
+            ><input id="tiled-ball" type="checkbox" checked />Small-ball tiled
+            inference</label
+          >
+          <label
+            >Analysis duration (seconds)<input
+              id="duration"
+              type="number"
+              min="0"
+              max="3600"
+              value="0"
+            /><span class="field-note">0 = remaining video</span></label
+          >
+        </details>
+        <div class="sidebar-footer">
+          Mohamed Ajab<span>Academic / portfolio implementation</span>
+        </div>
+      </aside>
+      <main>
+        <div id="error" class="error" role="alert" hidden>
+          <i data-lucide="circle-alert"></i><span></span
+          ><button
+            id="dismiss-error"
+            title="Dismiss error"
+            aria-label="Dismiss error"
+          >
+            <i data-lucide="x"></i>
+          </button>
+        </div>
+        <div id="job" class="job" hidden>
+          <div>
+            <i data-lucide="loader-circle" class="spinner"></i
+            ><strong id="job-message">Processing</strong
+            ><span id="job-percent">0%</span
+            ><button id="cancel-job" title="Cancel processing">
+              <i data-lucide="square"></i>Cancel
+            </button>
+          </div>
+          <progress id="job-progress" max="1" value="0"></progress>
+        </div>
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow" id="view-eyebrow">01 / COURT CALIBRATION</p>
+            <h2 id="view-title">Court setup</h2>
+          </div>
+          <span class="badge" id="calibration-status">Not calibrated</span>
+        </div>
+        <section id="upload-zone" class="upload-zone">
+          <i data-lucide="upload"></i>
+          <h3>Add match footage</h3>
+          <p>MP4, MOV, AVI or MKV &middot; Up to 2 GB</p>
+          <button id="upload-button" class="primary">
+            <i data-lucide="folder-open"></i>Choose video</button
+          ><input
+            id="video-file"
+            type="file"
+            accept=".mp4,.mov,.avi,.mkv"
+            hidden
+          />
+          <progress id="upload-progress" max="100" value="0" hidden></progress>
+        </section>
+        <div id="workspace" hidden>
+          <div class="workspace-grid">
+            <section class="video-section">
+              <div class="viewer-toolbar">
+                <div class="segmented" id="tools">
+                  <button data-tool="playback" title="Video playback" hidden>
+                    <i data-lucide="play"></i>Video
+                  </button>
+                  <button
+                    data-tool="corners"
+                    class="active"
+                    title="Court corners"
+                  >
+                    <i data-lucide="scan"></i>Court</button
+                  ><button data-tool="net" title="Net tape endpoints">
+                    <i data-lucide="tally-2"></i>Net</button
+                  ><button
+                    data-tool="measure"
+                    title="Measure contact height"
+                    hidden
+                  >
+                    <i data-lucide="ruler"></i>Height</button
+                  ><button data-tool="label" title="Label ball position" hidden>
+                    <i data-lucide="crosshair"></i>Ball label
+                  </button>
+                </div>
+                <div class="icon-actions">
+                  <button id="undo" title="Undo point" aria-label="Undo point">
+                    <i data-lucide="undo-2"></i></button
+                  ><button
+                    id="reset-points"
+                    title="Clear selected points"
+                    aria-label="Clear selected points"
+                  >
+                    <i data-lucide="rotate-ccw"></i>
+                  </button>
+                </div>
+              </div>
+              <div class="viewer" id="viewer">
+                <img
+                  id="frame-image"
+                  alt="Volleyball calibration frame"
+                /><video
+                  id="result-video"
+                  controls
+                  preload="metadata"
+                  hidden
+                ></video
+                ><canvas
+                  id="overlay"
+                  aria-label="Interactive video annotations"
+                ></canvas>
+                <div class="frame-badge" id="frame-badge">Frame 0</div>
+              </div>
+              <div class="frame-controls">
+                <button
+                  id="previous-frame"
+                  title="Previous frame"
+                  aria-label="Previous frame"
+                >
+                  <i data-lucide="chevron-left"></i></button
+                ><input
+                  id="frame-slider"
+                  aria-label="Video frame"
+                  type="range"
+                  min="0"
+                  max="1"
+                  value="0"
+                /><button
+                  id="next-frame"
+                  title="Next frame"
+                  aria-label="Next frame"
+                >
+                  <i data-lucide="chevron-right"></i></button
+                ><label class="frame-input"
+                  >Frame<input
+                    id="frame-number"
+                    aria-label="Frame number"
+                    type="number"
+                    min="0"
+                    value="0" /></label
+                ><span id="time-label">00:00.00</span>
+              </div>
+              <div class="stage-actions">
+                <button
+                  id="refresh-preview"
+                  title="Rerun preview and unlock roster"
+                  hidden
+                >
+                  <i data-lucide="refresh-cw"></i>Preview again
+                </button>
+                <span id="point-status">Near left corner</span
+                ><button id="save-calibration" class="primary">
+                  <i data-lucide="check"></i>Save calibration</button
+                ><button id="run-preview" class="primary" hidden>
+                  <i data-lucide="scan-eye"></i>Run tracking preview</button
+                ><button id="lock-roster" class="primary" hidden>
+                  <i data-lucide="lock-keyhole"></i>Lock six players</button
+                ><button id="run-analysis" class="primary" hidden>
+                  <i data-lucide="play"></i>Generate analysis
+                </button>
+              </div>
+              <div id="measurement-controls" class="inline-controls" hidden>
+                <label>Player<select id="measurement-player"></select></label
+                ><label
+                  >Contact<select id="measurement-action">
+                    <option>Set</option>
+                    <option>Attack</option>
+                    <option>Pass</option>
+                    <option>Block</option>
+                  </select></label
+                ><button id="save-measurement" class="primary">
+                  <i data-lucide="check"></i>Save contact</button
+                ><label id="label-radius-wrap" hidden
+                  >Ball radius (px)<input
+                    id="label-radius"
+                    type="number"
+                    min="2"
+                    max="100"
+                    value="8" /></label
+                ><button id="ball-absent" hidden>
+                  <i data-lucide="eye-off"></i>Ball not visible
+                </button>
+              </div>
+              <details id="coordinate-fallback" class="coordinate-details">
+                <summary>Pixel coordinates</summary>
+                <div id="coordinate-inputs"></div>
+                <button id="apply-coordinates">
+                  <i data-lucide="check"></i>Apply points
+                </button>
+              </details>
+            </section>
+            <aside class="inspector">
+              <section id="calibration-inspector">
+                <div class="section-title">
+                  <h3>Calibration</h3>
+                  <i data-lucide="scan"></i>
+                </div>
+                <ol id="corner-list">
+                  <li>Near left</li>
+                  <li>Near right</li>
+                  <li>Far right</li>
+                  <li>Far left</li>
+                </ol>
+                <label
+                  >Net height<select id="net-height">
+                    <option value="2.43">2.43 m</option>
+                    <option value="2.24">2.24 m</option>
+                    <option value="2.35">2.35 m</option>
+                  </select></label
+                >
+                <div class="facts">
+                  <span>Full court<strong>9 &times; 18 m</strong></span
+                  ><span>Centre line<strong>9 m</strong></span
+                  ><span>Attack lines<strong>6 m / 12 m</strong></span>
+                </div>
+              </section>
+              <section id="roster-inspector" hidden>
+                <div class="section-title">
+                  <h3>Near-side roster</h3>
+                  <span id="roster-count">0 / 6</span>
+                </div>
+                <div id="roster-list"></div>
+              </section>
+              <label id="selected-player-wrap" hidden
+                >Highlighted player<select id="selected-player">
+                  <option value="1">P1</option>
+                  <option value="2">P2</option>
+                  <option value="3">P3</option>
+                  <option value="4">P4</option>
+                  <option value="5">P5</option>
+                  <option value="6">P6</option>
+                </select></label
+              >
+              <section class="court-section">
+                <div class="section-title">
+                  <h3>Court map</h3>
+                  <span>9 &times; 18 m</span>
+                </div>
+                <canvas
+                  id="court-map"
+                  width="360"
+                  height="540"
+                  aria-label="Top-down volleyball court"
+                ></canvas>
+                <div class="map-legend">
+                  <span><b class="team-dot"></b>Near-side team</span
+                  ><span><b class="ball-dot"></b>Ball projection</span>
+                </div>
+                <p id="map-note">
+                  Ball projection is not its true 3D position.
+                </p>
+              </section>
+              <details id="quality" hidden>
+                <summary>Evidence &amp; coverage</summary>
+                <div id="quality-content"></div>
+              </details>
+            </aside>
+          </div>
+          <section id="results-section" hidden>
+            <div class="metric-strip" id="metric-strip"></div>
+            <div class="results-header">
+              <div class="tabs" role="tablist">
+                <button data-tab="contacts" class="active" role="tab">
+                  Contacts</button
+                ><button data-tab="movement" role="tab">Movement</button
+                ><button data-tab="stats" role="tab">Reviewed stats</button
+                ><button data-tab="exports" role="tab">Downloads</button>
+              </div>
+              <button id="add-event">
+                <i data-lucide="plus"></i>Add stat event
+              </button>
+            </div>
+            <div id="results-table" class="table-wrap"></div>
+          </section>
+        </div>
+      </main>
+    </div>
+    <dialog id="event-dialog">
+      <form id="event-form">
+        <div class="dialog-title">
+          <h3>Reviewed stat event</h3>
+          <button
+            type="button"
+            id="close-dialog"
+            title="Close"
+            aria-label="Close"
+          >
+            <i data-lucide="x"></i>
+          </button>
+        </div>
+        <label>Player<select id="event-player"></select></label
+        ><label>Event<select id="event-type"></select></label
+        ><label
+          >Time (seconds)<input
+            id="event-time"
+            type="number"
+            min="0"
+            step="0.01" /></label
+        ><button type="submit" class="primary">
+          <i data-lucide="check"></i>Save reviewed event
+        </button>
+      </form>
+    </dialog>
+  </body>
+</html>

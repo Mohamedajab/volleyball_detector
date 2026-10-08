@@ -13,4 +13,3 @@ def test_homography_maps_corners_to_volleyball_court_dimensions():
     assert np.allclose(mapped[1], [9, 0], atol=1e-4)
     assert np.allclose(mapped[2], [9, 18], atol=1e-4)
     assert np.allclose(mapped[3], [0, 18], atol=1e-4)
-

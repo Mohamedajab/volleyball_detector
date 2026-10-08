@@ -1,4 +1,5 @@
 """Vertical metric calibration from the court plane and net tape."""
+
 from __future__ import annotations
 
 import cv2
@@ -11,11 +12,16 @@ def build_projection_matrix(
     net_height_m: float,
 ) -> tuple[np.ndarray, float]:
     """Recover the vertical camera column from two known net-top points."""
-    if len(net_top_pixels) != 2 or net_height_m <= 0:
+    if len(net_top_pixels) != 2 or not np.isfinite(net_height_m) or net_height_m <= 0:
         raise ValueError("Two net-top points and a positive net height are required.")
     h = np.asarray(court_to_pixel, dtype=float)
     if h.shape != (3, 3) or not np.isfinite(h).all():
         raise ValueError("Court calibration matrix is invalid.")
+    if (
+        np.asarray(net_top_pixels).shape != (2, 2)
+        or not np.isfinite(net_top_pixels).all()
+    ):
+        raise ValueError("Net endpoints must be finite x/y coordinates.")
 
     world_xy = ((0.0, 9.0), (9.0, 9.0))
     a = np.zeros((6, 5), dtype=float)
@@ -28,7 +34,11 @@ def build_projection_matrix(
             a[row, k] = -net_height_m
             a[row, 3 + i] = image[k]
             b[row] = ground[k]
-    solution, _, _, _ = np.linalg.lstsq(a, b, rcond=None)
+    solution, _, rank, _ = np.linalg.lstsq(a, b, rcond=None)
+    if rank < 5:
+        raise ValueError(
+            "Net calibration is degenerate. Select the tape above both court sidelines."
+        )
     vertical = solution[:3]
     projection = np.column_stack((h[:, 0], h[:, 1], vertical, h[:, 2]))
 
@@ -54,21 +64,27 @@ def estimate_height_above_ground(
     maximum_height_m: float = 4.5,
 ) -> tuple[float | None, float]:
     """Fit height on a vertical line above a known ground point."""
-    ground = project_point(projection, (ground_xy[0], ground_xy[1], 0.0))
-    top = project_point(projection, (ground_xy[0], ground_xy[1], maximum_height_m))
-    direction = top - ground
-    denominator = float(direction @ direction)
-    if denominator < 4.0:
-        return None, float("inf")
+    p = np.asarray(projection, dtype=float)
     pixel = np.asarray(image_pixel, dtype=float)
-    fraction = float(np.clip(((pixel - ground) @ direction) / denominator, 0.0, 1.0))
-
-    # Refine because perspective makes the vertical image line non-uniform in z.
-    candidates = np.linspace(max(0.0, fraction * maximum_height_m - 0.8),
-                             min(maximum_height_m, fraction * maximum_height_m + 0.8), 161)
-    residuals = [np.linalg.norm(project_point(projection, (*ground_xy, z)) - pixel) for z in candidates]
-    best = int(np.argmin(residuals))
-    return float(candidates[best]), float(residuals[best])
+    if not np.isfinite([*ground_xy, *pixel]).all():
+        return None, float("inf")
+    base = p @ np.array([*ground_xy, 0.0, 1.0])
+    vertical = p[:, 2]
+    # Solve the two rational projection equations for height; pixel position is
+    # not linear in height, so a screen-space fraction can be very misleading.
+    a = vertical[:2] - pixel * vertical[2]
+    b = pixel * base[2] - base[:2]
+    denominator = float(a @ a)
+    if denominator < 1e-9:
+        return None, float("inf")
+    z = float((a @ b) / denominator)
+    if not 0 <= z <= maximum_height_m:
+        return None, float("inf")
+    try:
+        residual = float(np.linalg.norm(project_point(p, (*ground_xy, z)) - pixel))
+    except ValueError:
+        return None, float("inf")
+    return z, residual
 
 
 def draw_net_calibration(frame, net_top_pixels):
@@ -76,9 +92,23 @@ def draw_net_calibration(frame, net_top_pixels):
     for index, point in enumerate(net_top_pixels):
         p = tuple(np.round(point).astype(int))
         cv2.circle(result, p, 7, (255, 80, 30), -1, cv2.LINE_AA)
-        cv2.putText(result, f"net top {index + 1}", (p[0] + 8, p[1] - 8),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 80, 30), 2, cv2.LINE_AA)
+        cv2.putText(
+            result,
+            f"net top {index + 1}",
+            (p[0] + 8, p[1] - 8),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (255, 80, 30),
+            2,
+            cv2.LINE_AA,
+        )
     if len(net_top_pixels) == 2:
-        cv2.line(result, tuple(map(int, net_top_pixels[0])), tuple(map(int, net_top_pixels[1])),
-                 (255, 80, 30), 2, cv2.LINE_AA)
+        cv2.line(
+            result,
+            tuple(map(int, net_top_pixels[0])),
+            tuple(map(int, net_top_pixels[1])),
+            (255, 80, 30),
+            2,
+            cv2.LINE_AA,
+        )
     return result

@@ -1,0 +1,12 @@
+{
+  "name": "volleyball-analyzer-web",
+  "private": true,
+  "scripts": {
+    "vendor": "node tools/vendor-icons.mjs",
+    "test:web": "node tools/browser-smoke.mjs"
+  },
+  "devDependencies": {
+    "lucide": "1.52.0",
+    "playwright": "1.61.1"
+  }
+}

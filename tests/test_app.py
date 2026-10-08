@@ -1,10 +1,11 @@
-from pathlib import Path
-from streamlit.testing.v1 import AppTest
+from fastapi.testclient import TestClient
+from app import app
 
 
 def test_app_renders_upload_without_import_errors():
-    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"))
-    app.run(timeout=60)
-    assert not app.exception
-    assert app.title[0].value == "AI Volleyball Back-View Team Analyzer"
-    assert len(app.get("file_uploader")) == 1
+    client = TestClient(app)
+    assert client.get("/api/health").json()["status"] == "ok"
+    response = client.get("/")
+    assert response.status_code == 200
+    assert 'id="video-file"' in response.text
+    assert "Streamlit" not in response.text

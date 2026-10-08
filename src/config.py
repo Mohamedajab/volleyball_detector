@@ -38,7 +38,13 @@ DEFAULT_MAX_MISSING_FRAMES = 18
 DEFAULT_PREVIEW_SECONDS = 5.0
 MAX_REASONABLE_SPEED_MPS = 10.0
 DEFAULT_TRACKER_BACKEND = str(PROJECT_ROOT / "configs" / "botsort_volleyball.yaml")
-TRACKER_BACKENDS = (DEFAULT_TRACKER_BACKEND, "botsort.yaml", "bytetrack.yaml", "ocsort.yaml", "centroid fallback")
+TRACKER_BACKENDS = (
+    DEFAULT_TRACKER_BACKEND,
+    "botsort.yaml",
+    "bytetrack.yaml",
+    "ocsort.yaml",
+    "centroid fallback",
+)
 
 ESTIMATED_PLAYER_HEIGHT_M = 1.85
 MIN_JUMP_HEIGHT_M = 0.08

@@ -25,3 +25,6 @@ pytest-cache-files-*/
 sample_data/*
 !sample_data/.gitkeep
 training/ball.yaml
+node_modules/
+training/ball_dataset/
+test-results/

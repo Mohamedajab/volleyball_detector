@@ -12,17 +12,31 @@ from .config import (
 )
 
 
-def validate_corner_points(points: list[tuple[float, float]], frame_shape: tuple[int, int] | None = None) -> tuple[bool, str]:
+def validate_corner_points(
+    points: list[tuple[float, float]], frame_shape: tuple[int, int] | None = None
+) -> tuple[bool, str]:
     if len(points) != 4:
         return False, "Exactly four court corners are required."
 
     array = np.asarray(points, dtype=np.float32)
     if not np.isfinite(array).all():
         return False, "Corner coordinates must be finite numbers."
+    if array.shape != (4, 2):
+        return False, "Each corner needs an x and y coordinate."
+    if not cv2.isContourConvex(array.reshape(-1, 1, 2)):
+        return (
+            False,
+            "Select a convex court in order: near left, near right, far right, far left.",
+        )
 
     if frame_shape is not None:
         height, width = frame_shape[:2]
-        if np.any(array[:, 0] < 0) or np.any(array[:, 0] >= width) or np.any(array[:, 1] < 0) or np.any(array[:, 1] >= height):
+        if (
+            np.any(array[:, 0] < 0)
+            or np.any(array[:, 0] >= width)
+            or np.any(array[:, 1] < 0)
+            or np.any(array[:, 1] >= height)
+        ):
             return False, "All corners must be inside the video frame."
 
     distances = np.linalg.norm(array[:, None, :] - array[None, :, :], axis=2)
@@ -39,7 +53,9 @@ def validate_corner_points(points: list[tuple[float, float]], frame_shape: tuple
     return True, "Court corners look valid."
 
 
-def compute_homography(points: list[tuple[float, float]]) -> tuple[np.ndarray, np.ndarray]:
+def compute_homography(
+    points: list[tuple[float, float]],
+) -> tuple[np.ndarray, np.ndarray]:
     ok, message = validate_corner_points(points)
     if not ok:
         raise ValueError(message)
@@ -51,13 +67,19 @@ def compute_homography(points: list[tuple[float, float]]) -> tuple[np.ndarray, n
     return pixel_to_court, court_to_pixel
 
 
-def map_pixel_to_court(pixel_points: list[tuple[float, float]] | np.ndarray, pixel_to_court_matrix: np.ndarray) -> np.ndarray:
+def map_pixel_to_court(
+    pixel_points: list[tuple[float, float]] | np.ndarray,
+    pixel_to_court_matrix: np.ndarray,
+) -> np.ndarray:
     points = np.asarray(pixel_points, dtype=np.float32).reshape(-1, 1, 2)
     mapped = cv2.perspectiveTransform(points, pixel_to_court_matrix)
     return mapped.reshape(-1, 2)
 
 
-def map_court_to_pixel(court_points: list[tuple[float, float]] | np.ndarray, court_to_pixel_matrix: np.ndarray) -> np.ndarray:
+def map_court_to_pixel(
+    court_points: list[tuple[float, float]] | np.ndarray,
+    court_to_pixel_matrix: np.ndarray,
+) -> np.ndarray:
     points = np.asarray(court_points, dtype=np.float32).reshape(-1, 1, 2)
     mapped = cv2.perspectiveTransform(points, court_to_pixel_matrix)
     return mapped.reshape(-1, 2)
@@ -75,19 +97,25 @@ def court_line_segments() -> list[tuple[tuple[float, float], tuple[float, float]
     ]
 
 
-def draw_court_lines(frame: np.ndarray, court_to_pixel_matrix: np.ndarray, thickness: int = 2) -> np.ndarray:
+def draw_court_lines(
+    frame: np.ndarray, court_to_pixel_matrix: np.ndarray, thickness: int = 2
+) -> np.ndarray:
     annotated = frame.copy()
     for start, end, line_type in court_line_segments():
         pixel_points = map_court_to_pixel([start, end], court_to_pixel_matrix)
         p1 = tuple(np.round(pixel_points[0]).astype(int))
         p2 = tuple(np.round(pixel_points[1]).astype(int))
-        color = (0, 255, 255) if line_type in {"baseline", "sideline"} else (255, 255, 255)
+        color = (
+            (0, 255, 255) if line_type in {"baseline", "sideline"} else (255, 255, 255)
+        )
         line_thickness = thickness + 1 if line_type == "centre" else thickness
         cv2.line(annotated, p1, p2, color, line_thickness, cv2.LINE_AA)
     return annotated
 
 
-def draw_calibration_points(frame: np.ndarray, points: list[tuple[float, float]]) -> np.ndarray:
+def draw_calibration_points(
+    frame: np.ndarray, points: list[tuple[float, float]]
+) -> np.ndarray:
     labels = ["near left", "near right", "far right", "far left"]
     annotated = frame.copy()
     for index, (x, y) in enumerate(points):
@@ -105,6 +133,11 @@ def draw_calibration_points(frame: np.ndarray, points: list[tuple[float, float]]
         )
     if len(points) > 1:
         int_points = np.asarray(points, dtype=np.int32)
-        cv2.polylines(annotated, [int_points], isClosed=len(points) == 4, color=(0, 180, 255), thickness=2)
+        cv2.polylines(
+            annotated,
+            [int_points],
+            isClosed=len(points) == 4,
+            color=(0, 180, 255),
+            thickness=2,
+        )
     return annotated
-

@@ -6,11 +6,16 @@ from typing import Any
 
 import numpy as np
 
-from .config import MODEL_PRIORITY_FILENAMES, MODELS_DIR, POSE_MODEL_FILENAME, PROJECT_ROOT
+from .config import (
+    MODEL_PRIORITY_FILENAMES,
+    MODELS_DIR,
+    POSE_MODEL_FILENAME,
+    PROJECT_ROOT,
+)
 
 try:
     from ultralytics import YOLO
-except Exception:  # pragma: no cover - handled in the Streamlit UI.
+except Exception:  # pragma: no cover - handled by the analysis job.
     YOLO = None
 
 
@@ -49,15 +54,23 @@ def find_pose_model_path() -> Path | None:
 def load_detection_model(model_choice="yolo26s.pt") -> tuple[Any, str]:
     """Load the preferred player detector, falling back to YOLOv8 nano if needed."""
     if YOLO is None:
-        raise RuntimeError("ultralytics is not installed. Run: pip install -r requirements.txt")
+        raise RuntimeError(
+            "ultralytics is not installed. Run: pip install -r requirements.txt"
+        )
 
-    model_path = find_detection_model_path() if model_choice == "custom/local" else next((p for p in _candidate_model_paths(model_choice) if p.exists()), None)
+    model_path = (
+        find_detection_model_path()
+        if model_choice == "custom/local"
+        else next((p for p in _candidate_model_paths(model_choice) if p.exists()), None)
+    )
     if model_path is not None:
         return YOLO(str(model_path)), str(model_path)
 
     # Ultralytics downloads this on first use when network is available.
     if model_choice == "custom/local":
-        raise RuntimeError("No local model found. Place player weights in models/best.pt or choose YOLO26.")
+        raise RuntimeError(
+            "No local model found. Place player weights in models/best.pt or choose YOLO26."
+        )
     return YOLO(model_choice), model_choice
 
 
@@ -110,7 +123,9 @@ def _model_has_player_classes(names: dict[int, str]) -> bool:
     return any(_looks_like_player_class(name) for name in names.values())
 
 
-def detect_players(model: Any, frame: np.ndarray, confidence_threshold: float = 0.35) -> list[Detection]:
+def detect_players(
+    model: Any, frame: np.ndarray, confidence_threshold: float = 0.35
+) -> list[Detection]:
     """Run YOLO and return detections that represent players/people."""
     results = model.predict(frame, conf=confidence_threshold, verbose=False)
     if not results:
@@ -121,12 +136,18 @@ def detect_players(model: Any, frame: np.ndarray, confidence_threshold: float = 
     if boxes is None or len(boxes) == 0:
         return []
 
-    names = _names_to_dict(getattr(result, "names", None) or getattr(model, "names", None))
+    names = _names_to_dict(
+        getattr(result, "names", None) or getattr(model, "names", None)
+    )
     has_player_classes = _model_has_player_classes(names)
 
     xyxy = boxes.xyxy.detach().cpu().numpy()
     confidences = boxes.conf.detach().cpu().numpy()
-    classes = boxes.cls.detach().cpu().numpy() if boxes.cls is not None else np.full(len(xyxy), -1)
+    classes = (
+        boxes.cls.detach().cpu().numpy()
+        if boxes.cls is not None
+        else np.full(len(xyxy), -1)
+    )
 
     detections: list[Detection] = []
     for bbox, conf, class_id in zip(xyxy, confidences, classes):
@@ -150,7 +171,9 @@ def detect_players(model: Any, frame: np.ndarray, confidence_threshold: float = 
     return detections
 
 
-def estimate_pose_features(pose_model: Any, frame: np.ndarray, bbox: tuple[float, float, float, float]) -> dict:
+def estimate_pose_features(
+    pose_model: Any, frame: np.ndarray, bbox: tuple[float, float, float, float]
+) -> dict:
     """Return body centre and wrist pixels for contact-aware analysis."""
     if pose_model is None:
         return {}
@@ -174,32 +197,46 @@ def estimate_pose_features(pose_model: Any, frame: np.ndarray, bbox: tuple[float
     if not results:
         return {}
     keypoints = getattr(results[0], "keypoints", None)
-    if keypoints is None or getattr(keypoints, "xy", None) is None or len(keypoints.xy) == 0:
+    if (
+        keypoints is None
+        or getattr(keypoints, "xy", None) is None
+        or len(keypoints.xy) == 0
+    ):
         return {}
 
     points = keypoints.xy[0].detach().cpu().numpy()
+    scores = (
+        keypoints.conf[0].detach().cpu().numpy()
+        if keypoints.conf is not None
+        else np.zeros(len(points))
+    )
     valid_y_values: list[float] = []
     for index in POSE_COM_KEYPOINTS:
         if index >= len(points):
             continue
         px, py = points[index]
-        if px > 0 and py > 0:
+        if px > 0 and py > 0 and scores[index] >= 0.5:
             valid_y_values.append(float(py + y1))
 
     if len(valid_y_values) < 2:
         return {}
     features = {"pose_com_y": float(np.mean(valid_y_values))}
     for name, index in (("left_wrist", 9), ("right_wrist", 10)):
-        if index < len(points) and points[index][0] > 0 and points[index][1] > 0:
+        if (
+            index < len(points)
+            and scores[index] >= 0.5
+            and points[index][0] > 0
+            and points[index][1] > 0
+        ):
             features[f"{name}_x"] = float(points[index][0] + x1)
             features[f"{name}_y"] = float(points[index][1] + y1)
     return features
 
 
-def estimate_pose_vertical_signal(pose_model: Any, frame: np.ndarray, bbox) -> float | None:
+def estimate_pose_vertical_signal(
+    pose_model: Any, frame: np.ndarray, bbox
+) -> float | None:
     return estimate_pose_features(pose_model, frame, bbox).get("pose_com_y")
-
-
 
 
 def _looks_like_ball_class(class_name: str) -> bool:
@@ -207,15 +244,14 @@ def _looks_like_ball_class(class_name: str) -> bool:
     return any(token in normalised for token in BALL_CLASS_TOKENS)
 
 
-def detect_balls(model: Any, frame: np.ndarray, confidence_threshold: float = 0.15) -> list[Detection]:
+def detect_balls(
+    model: Any, frame: np.ndarray, confidence_threshold: float = 0.15
+) -> list[Detection]:
     """Detect ball candidates. Works best with a model trained on volleyballs."""
     if model is None:
         return []
 
-    try:
-        results = model.predict(frame, conf=confidence_threshold, imgsz=1280, verbose=False)
-    except Exception:
-        return []
+    results = model.predict(frame, conf=confidence_threshold, imgsz=1280, verbose=False)
     if not results:
         return []
 
@@ -224,10 +260,16 @@ def detect_balls(model: Any, frame: np.ndarray, confidence_threshold: float = 0.
     if boxes is None or len(boxes) == 0:
         return []
 
-    names = _names_to_dict(getattr(result, "names", None) or getattr(model, "names", None))
+    names = _names_to_dict(
+        getattr(result, "names", None) or getattr(model, "names", None)
+    )
     xyxy = boxes.xyxy.detach().cpu().numpy()
     confidences = boxes.conf.detach().cpu().numpy()
-    classes = boxes.cls.detach().cpu().numpy() if boxes.cls is not None else np.full(len(xyxy), -1)
+    classes = (
+        boxes.cls.detach().cpu().numpy()
+        if boxes.cls is not None
+        else np.full(len(xyxy), -1)
+    )
 
     detections: list[Detection] = []
     for bbox, conf, class_id in zip(xyxy, confidences, classes):
@@ -241,6 +283,8 @@ def detect_balls(model: Any, frame: np.ndarray, confidence_threshold: float = 0.
         height = max(0.0, y2 - y1)
         if width < 3 or height < 3:
             continue
-        detections.append(Detection((x1, y1, x2, y2), float(conf), class_id_int, class_name))
+        detections.append(
+            Detection((x1, y1, x2, y2), float(conf), class_id_int, class_name)
+        )
 
     return sorted(detections, key=lambda item: item.confidence, reverse=True)

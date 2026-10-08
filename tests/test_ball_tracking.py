@@ -12,8 +12,10 @@ def test_stationary_bright_object_is_not_a_moving_ball():
 
 def test_ball_rejects_teleport_and_requires_confirmation():
     tracker = BallTracker()
+
     def ball(x):
-        return Detection((x, 50, x+10, 60), 0.8, 32, "sports ball")
+        return Detection((x, 50, x + 10, 60), 0.8, 32, "sports ball")
+
     assert tracker.update([ball(50)], [], 0, (480, 640)) is None
-    assert tracker.update([ball(54)], [], 1/30, (480, 640)) is not None
-    assert tracker.update([ball(500)], [], 2/30, (480, 640)) is None
+    assert tracker.update([ball(54)], [], 1 / 30, (480, 640)) is not None
+    assert tracker.update([ball(500)], [], 2 / 30, (480, 640)) is None

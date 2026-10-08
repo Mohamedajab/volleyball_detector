@@ -9,7 +9,13 @@ import pandas as pd
 from .analysis import cumulative_distance_by_frame, dataframe_for_csv
 from .calibration import draw_court_lines
 from .config import OUTPUT_DIR
-from .visualisation import draw_ball_overlay, draw_contact_overlay, draw_player_boxes, draw_selected_trail, draw_stats_overlay
+from .visualisation import (
+    draw_ball_overlay,
+    draw_contact_overlay,
+    draw_player_boxes,
+    draw_selected_trail,
+    draw_stats_overlay,
+)
 
 
 def ensure_output_folders() -> None:
@@ -36,7 +42,9 @@ def _open_writer(output_path: Path, fps: float, frame_size: tuple[int, int]):
     writer = cv2.VideoWriter(str(fallback_path), fourcc, fps, frame_size)
     if not writer.isOpened():
         writer.release()
-        raise RuntimeError("Could not create output video writer with mp4v or MJPG codecs.")
+        raise RuntimeError(
+            "Could not create output video writer with mp4v or MJPG codecs."
+        )
     return writer, fallback_path
 
 
@@ -71,26 +79,44 @@ def write_annotated_video(
     if team_track_ids:
         team_ids = {str(track_id) for track_id in team_track_ids}
         tracking_df = tracking_df.copy()
-        if "roster_id" in tracking_df and tracking_df["roster_id"].astype(str).str.len().any():
-            tracking_df["team_player"] = tracking_df["roster_id"].astype(str).isin(team_ids)
+        if (
+            "roster_id" in tracking_df
+            and tracking_df["roster_id"].astype(str).str.len().any()
+        ):
+            tracking_df["team_player"] = (
+                tracking_df["roster_id"].astype(str).isin(team_ids)
+            )
         else:
-            tracking_df["team_player"] = tracking_df["track_id"].astype(str).isin(team_ids)
-    grouped = {int(frame): group.copy() for frame, group in tracking_df.groupby("frame_number")}
+            tracking_df["team_player"] = (
+                tracking_df["track_id"].astype(str).isin(team_ids)
+            )
+    grouped = {
+        int(frame): group.copy() for frame, group in tracking_df.groupby("frame_number")
+    }
     selected_by_frame = {
         int(row.frame_number): row
-        for row in tracking_df[tracking_df["track_id"] == selected_track_id].sort_values("frame_number").itertuples(index=False)
+        for row in tracking_df[tracking_df["track_id"] == selected_track_id]
+        .sort_values("frame_number")
+        .itertuples(index=False)
     }
-    distance_by_frame = cumulative_distance_by_frame(tracking_df, selected_track_id, fps)
+    distance_by_frame = cumulative_distance_by_frame(
+        tracking_df, selected_track_id, fps
+    )
     jump_frames = sorted(int(event["apex_frame"]) for event in jump_events)
     ball_by_frame = {}
     if ball_df is not None and not ball_df.empty:
-        ball_by_frame = {int(row.frame_number): row._asdict() for row in ball_df.sort_values("frame_number").itertuples(index=False)}
+        ball_by_frame = {
+            int(row.frame_number): row._asdict()
+            for row in ball_df.sort_values("frame_number").itertuples(index=False)
+        }
     contact_by_frame = {}
     if contacts_df is not None and not contacts_df.empty:
         hold_frames = max(1, int(round(fps * 0.7)))
         for row in contacts_df.itertuples(index=False):
             event = row._asdict()
-            for visible_frame in range(int(row.frame_number), int(row.frame_number) + hold_frames):
+            for visible_frame in range(
+                int(row.frame_number), int(row.frame_number) + hold_frames
+            ):
                 contact_by_frame[visible_frame] = event
 
     trail_points: list[tuple[float, float]] = []
@@ -109,21 +135,37 @@ def write_annotated_video(
 
             selected_row = selected_by_frame.get(frame_number)
             if selected_row is not None:
-                trail_points.append((float(selected_row.foot_pixel_x), float(selected_row.foot_pixel_y)))
+                trail_points.append(
+                    (float(selected_row.foot_pixel_x), float(selected_row.foot_pixel_y))
+                )
 
             if frame_number in distance_by_frame:
                 last_distance = distance_by_frame[frame_number]
-            while jump_count < len(jump_frames) and jump_frames[jump_count] <= frame_number:
+            while (
+                jump_count < len(jump_frames)
+                and jump_frames[jump_count] <= frame_number
+            ):
                 jump_count += 1
 
             ball_record = ball_by_frame.get(frame_number)
             if ball_record is not None:
-                ball_trail.append((float(ball_record["ball_center_x"]), float(ball_record["ball_center_y"])))
+                ball_trail.append(
+                    (
+                        float(ball_record["ball_center_x"]),
+                        float(ball_record["ball_center_y"]),
+                    )
+                )
 
             annotated = draw_selected_trail(annotated, trail_points)
             annotated = draw_ball_overlay(annotated, ball_record, ball_trail)
-            annotated = draw_player_boxes(annotated, grouped.get(frame_number), selected_track_id=selected_track_id)
-            annotated = draw_contact_overlay(annotated, contact_by_frame.get(frame_number))
+            annotated = draw_player_boxes(
+                annotated,
+                grouped.get(frame_number),
+                selected_track_id=selected_track_id,
+            )
+            annotated = draw_contact_overlay(
+                annotated, contact_by_frame.get(frame_number)
+            )
             annotated = draw_stats_overlay(
                 annotated,
                 {
@@ -137,7 +179,10 @@ def write_annotated_video(
             writer.write(annotated)
             frame_number += 1
             if progress_callback and total_frames > 0:
-                progress_callback(min(frame_number / total_frames, 1.0), f"Writing annotated video frame {frame_number} of {total_frames}")
+                progress_callback(
+                    min(frame_number / total_frames, 1.0),
+                    f"Writing annotated video frame {frame_number} of {total_frames}",
+                )
     finally:
         cap.release()
         writer.release()

@@ -6,7 +6,9 @@ import numpy as np
 from .detection import Detection
 
 
-def detect_ball_candidates_classical(frame: np.ndarray, previous_frame: np.ndarray | None = None) -> list[Detection]:
+def detect_ball_candidates_classical(
+    frame: np.ndarray, previous_frame: np.ndarray | None = None
+) -> list[Detection]:
     """Find small ball-like candidates using motion, brightness, and circularity.
 
     This is not a replacement for a trained volleyball detector, but it gives the
@@ -56,11 +58,20 @@ def detect_ball_candidates_classical(frame: np.ndarray, previous_frame: np.ndarr
         if aspect < 0.45 or aspect > 2.2:
             continue
         perimeter = cv2.arcLength(contour, True)
-        circularity = 4 * np.pi * area / (perimeter * perimeter) if perimeter > 0 else 0.0
+        circularity = (
+            4 * np.pi * area / (perimeter * perimeter) if perimeter > 0 else 0.0
+        )
         if circularity < 0.2:
             continue
         score = float(min(0.99, 0.25 + circularity * 0.5 + min(area / 250.0, 0.24)))
-        candidates.append(Detection((float(x), float(y), float(x + w), float(y + h)), score, None, "ball_classical"))
+        candidates.append(
+            Detection(
+                (float(x), float(y), float(x + w), float(y + h)),
+                score,
+                None,
+                "ball_classical",
+            )
+        )
 
     return sorted(candidates, key=lambda item: item.confidence, reverse=True)
 
@@ -83,22 +94,28 @@ class BallTracker:
         if not candidates:
             return None
         dt = max(timestamp - self.time, 1 / 120) if self.time is not None else 1 / 30
-        prediction = self.position + self.velocity * dt if self.position is not None else None
+        prediction = (
+            self.position + self.velocity * dt if self.position is not None else None
+        )
         ranked = []
         for detection in candidates:
             x1, y1, x2, y2 = detection.bbox
-            center = np.array([(x1+x2)/2, (y1+y2)/2])
-            distance = np.linalg.norm(center - prediction) if prediction is not None else 0.0
+            center = np.array([(x1 + x2) / 2, (y1 + y2) / 2])
+            distance = (
+                np.linalg.norm(center - prediction) if prediction is not None else 0.0
+            )
             gate = diagonal * min(0.18, 0.025 + dt * 1.5)
             if distance > gate:
                 continue
             penalty = 0.5 if detection.class_name == "ball_classical" else 0.0
-            ranked.append((distance / gate + penalty - detection.confidence, detection, center))
+            ranked.append(
+                (distance / gate + penalty - detection.confidence, detection, center)
+            )
         if not ranked:
             return None
         _, detection, center = min(ranked, key=lambda value: value[0])
         if self.position is not None:
-            self.velocity = 0.5 * self.velocity + 0.5 * (center-self.position) / dt
+            self.velocity = 0.5 * self.velocity + 0.5 * (center - self.position) / dt
         else:
             self.velocity = np.zeros(2)
         self.position, self.time = center, timestamp

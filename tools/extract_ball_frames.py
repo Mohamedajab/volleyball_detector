@@ -1,4 +1,5 @@
 """Extract evenly spaced frames for manual YOLO ball annotation."""
+
 from __future__ import annotations
 
 import argparse
@@ -10,7 +11,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("video", type=Path)
     parser.add_argument("--every", type=int, default=10, help="Save every Nth frame")
-    parser.add_argument("--output", type=Path, default=Path("sample_data/ball_dataset/images/unlabelled"))
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("sample_data/ball_dataset/images/unlabelled"),
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     cap = cv2.VideoCapture(str(args.video))
