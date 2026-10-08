@@ -34,7 +34,7 @@ from .roster import ROSTER_ORDER
 from .stat_sheet import EVENTS, build_stat_sheet
 from .video_utils import read_video_metadata, extract_frame, is_supported_video
 
-app = FastAPI(title="AI Volleyball Performance Analyzer", version="2.0.0")
+app = FastAPI(title="AI Volleyball Performance Analyzer", version="3.0.0")
 WEB_DIR = PROJECT_ROOT / "web"
 SESSION_ROOT = OUTPUT_DIR / "sessions"
 SESSIONS = {}
@@ -51,8 +51,9 @@ class Input(BaseModel):
 class Settings(Input):
     player_model: Literal["yolo26s.pt", "yolov8n.pt", "custom/local"] = "yolo26s.pt"
     confidence: float = Field(0.35, ge=0.1, le=0.9)
-    ball_confidence: float = Field(0.2, ge=0.05, le=0.9)
+    ball_confidence: float = Field(0.5, ge=0.05, le=0.9)
     tiled_ball: bool = True
+    ball_backend: Literal["temporal", "yolo"] = "temporal"
     tracker: Literal["botsort", "bytetrack"] = "botsort"
     duration_seconds: float = Field(0, ge=0, le=3600)
     selected_player_id: int = Field(1, ge=1, le=6)

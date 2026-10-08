@@ -1,6 +1,10 @@
 import numpy as np
 import pandas as pd
-from src.precision import evaluate_ball_labels, smooth_team_positions
+from src.precision import (
+    evaluate_ball_labels,
+    smooth_team_positions,
+    filter_ball_outliers,
+)
 from src.calibration import validate_corner_points
 from src.camera_3d import estimate_height_above_ground, project_point
 from src.roster import team_records
@@ -93,3 +97,14 @@ def test_unreviewed_kill_never_counts_in_official_sheet():
         and row["Hitting percentage"] == 0
     )
     assert build_stat_sheet([], ["P1"]).iloc[0]["Kills"] == 0
+
+
+def test_ball_teleport_rejected_but_real_contact_turn_preserved():
+    rows = pd.DataFrame(
+        dict(
+            frame_number=range(5),
+            ball_center_x=[0, 10, 900, 20, 10],
+            ball_center_y=[100] * 5,
+        )
+    )
+    assert filter_ball_outliers(rows, 1920).frame_number.tolist() == [0, 1, 3, 4]

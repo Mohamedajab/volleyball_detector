@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import subprocess
 
@@ -16,8 +17,9 @@ from .camera_3d import build_projection_matrix
 from .config import DEFAULT_TRACKER_BACKEND, MODELS_DIR
 from .detection import load_detection_model, load_ball_model, load_pose_model
 from .export_utils import write_annotated_video, write_tracking_csv
+from .flight_3d import reconstruct_ball_flights
 from .pose_enrichment import enrich_hands_near_ball
-from .precision import SmallBallDetector, smooth_team_positions
+from .precision import SmallBallDetector, smooth_team_positions, filter_ball_outliers
 from .roster import team_records, ROSTER_ORDER
 from .tracking import run_tracking_on_video
 from .visualisation import generate_team_ball_court_map
@@ -95,26 +97,41 @@ def track_preview(video, calibration, settings, metadata, progress):
     return rows, source
 
 
-def analyse(video, output, calibration, settings, roster, metadata, progress):
+def analyse(
+    video,
+    output,
+    calibration,
+    settings,
+    roster,
+    metadata,
+    progress,
+    *,
+    player_rows=None,
+):
     h, inverse = compute_homography(calibration["corners"])
     model, player_source = load_detection_model(settings["player_model"])
     duration = settings["duration_seconds"]
     limit = round(duration * metadata["fps"]) if duration else None
-    rows = run_tracking_on_video(
-        str(video),
-        model,
-        h,
-        settings["confidence"],
-        90,
-        30,
-        frame_limit=limit,
-        start_frame=calibration["frame_number"],
-        tracker_backend=DEFAULT_TRACKER_BACKEND
-        if settings["tracker"] == "botsort"
-        else "bytetrack.yaml",
-        progress_callback=lambda p, m: progress(p * 0.43, m),
+    rows = (
+        player_rows
+        if player_rows is not None
+        else run_tracking_on_video(
+            str(video),
+            model,
+            h,
+            settings["confidence"],
+            90,
+            30,
+            frame_limit=limit,
+            start_frame=calibration["frame_number"],
+            tracker_backend=DEFAULT_TRACKER_BACKEND
+            if settings["tracker"] == "botsort"
+            else "bytetrack.yaml",
+            progress_callback=lambda p, m: progress(p * 0.43, m),
+        )
     )
     df = records_to_dataframe(rows, selected_track_id=1)
+    (output / "player_candidates.json").write_text(json.dumps(rows), encoding="utf-8")
     team = team_records(df, roster["track_ids"], roster["frame_number"])
     if team.empty:
         raise ValueError(
@@ -127,7 +144,14 @@ def analyse(video, output, calibration, settings, roster, metadata, progress):
     # Ball inference is explicit: never replace a failed neural model with bright
     # objects that might be hands, lights, or shirt logos.
     temporal_path = MODELS_DIR / "vballnet.onnx"
-    if temporal_path.is_file():
+    sequence_path = MODELS_DIR / "vballnet_v4.onnx"
+    use_sequence = settings.get("ball_backend", "temporal") == "temporal"
+    if use_sequence and sequence_path.is_file():
+        from .sequence_ball import SequenceBallDetector
+
+        detector = SequenceBallDetector(sequence_path, settings["ball_confidence"])
+        ball_source = sequence_path.name
+    elif use_sequence and temporal_path.is_file():
         from .temporal_ball import TemporalBallDetector
 
         detector = TemporalBallDetector(temporal_path, settings["ball_confidence"])
@@ -142,41 +166,57 @@ def analyse(video, output, calibration, settings, roster, metadata, progress):
             ball_model, settings["ball_confidence"], settings["tiled_ball"]
         )
     tracker = BallTracker()
-    cap = cv2.VideoCapture(str(video))
     start = calibration["frame_number"]
-    cap.set(cv2.CAP_PROP_POS_FRAMES, start)
     end = (
         min(metadata["frame_count"], start + limit)
         if limit
         else metadata["frame_count"]
     )
     ball_rows = []
-    try:
-        for number in range(start, end):
-            ok, frame = cap.read()
-            if not ok:
-                break
-            timestamp = number / metadata["fps"]
-            detection = tracker.update(
-                detector.detect(frame), [], timestamp, frame.shape
-            )
-            if detection is not None:
-                record = estimate_ball_record(detection, number, timestamp, h)
-                record["source"] = (
-                    "temporal_heatmap"
-                    if temporal_path.is_file()
-                    else "neural_tiled"
-                    if settings["tiled_ball"]
-                    else "neural"
+    if use_sequence and sequence_path.is_file():
+        for number, candidates, _ in detector.iter_video(
+            video,
+            start,
+            end,
+            lambda p, m: progress(0.43 + 0.27 * p, m),
+        ):
+            if candidates:
+                record = estimate_ball_record(
+                    candidates[0], number, number / metadata["fps"], h
                 )
+                record["source"] = "volleyball_temporal_v4"
                 ball_rows.append(record)
-            progress(
-                0.43 + 0.27 * (number - start + 1) / max(1, end - start),
-                f"Detecting ball: frame {number + 1} / {end}",
-            )
-    finally:
-        cap.release()
-    balls = ball_records_to_dataframe(ball_rows)
+    else:
+        cap = cv2.VideoCapture(str(video))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start)
+        try:
+            for number in range(start, end):
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                timestamp = number / metadata["fps"]
+                detection = tracker.update(
+                    detector.detect(frame), [], timestamp, frame.shape
+                )
+                if detection is not None:
+                    record = estimate_ball_record(detection, number, timestamp, h)
+                    record["source"] = (
+                        "temporal_heatmap"
+                        if temporal_path.is_file()
+                        else "neural_tiled"
+                        if settings["tiled_ball"]
+                        else "neural"
+                    )
+                    ball_rows.append(record)
+                progress(
+                    0.43 + 0.27 * (number - start + 1) / max(1, end - start),
+                    f"Detecting ball: frame {number + 1} / {end}",
+                )
+        finally:
+            cap.release()
+    balls = filter_ball_outliers(
+        ball_records_to_dataframe(ball_rows), metadata["width"]
+    )
     progress(0.71, "Estimating visible wrists near detected balls")
     pose_model, pose_source = load_pose_model()
     team = enrich_hands_near_ball(
@@ -192,6 +232,43 @@ def analyse(video, output, calibration, settings, roster, metadata, progress):
             inverse, calibration["net_points"], calibration["net_height_m"]
         )
     contacts = estimate_contacts(team, balls, ROSTER_ORDER, metadata["fps"], projection)
+    balls = reconstruct_ball_flights(balls, projection, contacts)
+    # Two estimates must agree before a flight fit can refine a contact height.
+    # The fitted noise interval does not include camera calibration uncertainty.
+    contacts["height_method"] = "assumed_player_ground"
+    contacts["height_noise_std_m"] = float("nan")
+    fitted_balls = {int(row.frame_number): row for row in balls.itertuples()}
+    for index, contact in contacts.iterrows():
+        ball = fitted_balls.get(int(contact.frame_number))
+        if ball is None or ball.position_source != "gravity_model_estimate":
+            continue
+        if not math.isfinite(contact.contact_height_estimate_m):
+            continue
+        if (
+            math.hypot(
+                ball.world_x_m - contact.court_x_m, ball.world_y_m - contact.court_y_m
+            )
+            > 1.5
+        ):
+            contacts.at[index, "contact_height_estimate_m"] = float("nan")
+            contacts.at[index, "confidence_note"] += (
+                "; height rejected: fitted ball depth differs from player ground position"
+            )
+            continue
+        if abs(ball.ball_height_m - contact.contact_height_estimate_m) > 0.4:
+            contacts.at[index, "contact_height_estimate_m"] = float("nan")
+            contacts.at[index, "confidence_note"] += (
+                "; height rejected: flight/ground estimates disagree"
+            )
+        elif 0 <= ball.ball_height_m <= 4.5 and ball.height_noise_std_m <= 0.3:
+            contacts.at[index, "contact_height_estimate_m"] = round(
+                ball.ball_height_m, 2
+            )
+            contacts.at[index, "height_noise_std_m"] = ball.height_noise_std_m
+            contacts.at[index, "height_method"] = "gravity_fit_with_ground_agreement"
+            contacts.at[index, "confidence_note"] += (
+                "; conditional gravity fit agrees with ground assumption"
+            )
     contacts["Reviewed"] = False
     contacts["Event"] = ""
     contacts["id"] = [f"contact-{i}" for i in range(len(contacts))]
@@ -229,10 +306,14 @@ def analyse(video, output, calibration, settings, roster, metadata, progress):
     web_video(raw, output / "annotated_video.mp4")
     warnings = [
         "Single-camera heights assume the ball is vertically above the player's ground point.",
-        "Ball court coordinates are image-to-floor projections, not true 3D locations.",
+        "Ball court coordinates remain floor projections. Separate world_x_m/world_y_m are conditional gravity-fit estimates, not triangulated measurements.",
         "No ground-truth accuracy score is available until frames are manually labelled.",
         "Jump height unavailable: body motion and perspective cannot reliably separate jumps here.",
     ]
+    fitted_count = int(balls.position_source.eq("gravity_model_estimate").sum())
+    warnings.append(
+        f"Gravity reconstruction accepted {fitted_count} ball frames; all other airborne depths remain unknown. Image-noise intervals exclude calibration error and air resistance."
+    )
     if balls.empty:
         warnings.append(
             "No ball trajectory confirmed. Movement output is available; add reviewed ball labels to measure detector quality."

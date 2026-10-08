@@ -50,3 +50,47 @@ def test_different_uniform_fragment_is_not_adopted():
     stranger["appearance_hist"] = [0.0, 1.0]
     result = team_records(pd.DataFrame([first, stranger]), [10])
     assert result.raw_track_id.tolist() == [10]
+
+
+def test_original_id_can_recover_long_gap_with_matching_appearance():
+    rows = [row(0, 10, 3), row(120, 10, 3.5)]
+    for item in rows:
+        item["appearance_hist"] = [1.0, 0.0]
+    assert team_records(pd.DataFrame(rows), [10]).frame_number.tolist() == [0, 120]
+
+
+def test_locked_player_can_step_outside_sideline_without_roster_replacement():
+    rows = [row(f, 10, 9.7 + f * 0.05) for f in range(10)]
+    assert len(team_records(pd.DataFrame(rows), [10])) == 10
+
+
+def image_row(frame, raw, px, py=200, hist=None, y=4):
+    return dict(
+        row(frame, raw, 4, y),
+        bbox_center_x=px,
+        bbox_center_y=py,
+        bbox_y1=py - 100,
+        bbox_y2=py + 100,
+        appearance_hist=hist if hist is not None else [1.0, 0.0],
+    )
+
+
+def test_original_uniform_prevents_adaptive_drift_onto_opponent():
+    rows = [image_row(0, 10, 200)]
+    for frame in range(1, 20):
+        rows.append(image_row(frame, 10, 200 + frame, hist=[0.0, 1.0]))
+        rows.append(image_row(frame, 20, 201 + frame))
+    team = team_records(pd.DataFrame(rows), [10])
+    assert team[team.frame_number.gt(0)].raw_track_id.eq(20).all()
+
+
+def test_airborne_selected_player_survives_floor_projection_past_net():
+    rows = [image_row(0, 10, 200, y=8)]
+    rows += [image_row(f, 10, 200, py=200 - f * 3, y=12) for f in range(1, 10)]
+    team = team_records(pd.DataFrame(rows), [10])
+    assert len(team) == len(rows)
+
+
+def test_same_raw_id_cannot_teleport_across_image():
+    rows = [image_row(0, 10, 200), image_row(1, 10, 700)]
+    assert len(team_records(pd.DataFrame(rows), [10])) == 1

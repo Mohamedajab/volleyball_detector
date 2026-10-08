@@ -27,8 +27,10 @@ def assign_near_side_roster_slots(
     if out.empty:
         return out
     valid = out[np.isfinite(out.court_x_m) & np.isfinite(out.court_y_m)]
+    # A selected player can leave the painted lines or jump at the net. Use a
+    # wider continuity envelope; new identities still require the near half.
     valid = valid[
-        valid.court_x_m.between(-0.75, 9.75) & valid.court_y_m.between(-1.5, 9.0)
+        valid.court_x_m.between(-2.0, 11.0) & valid.court_y_m.between(-3.0, 18.0)
     ]
     valid = valid[valid.frame_number >= seed_frame]
     if valid.empty:
@@ -57,15 +59,43 @@ def assign_near_side_roster_slots(
                 if raw in seed_ids and raw != seed:
                     continue
                 if state is None:
-                    if raw == seed:
+                    if raw == seed and row.court_y_m <= 9.0:
                         costs[slot, j] = 0.0
                     continue
                 dt = float(row.timestamp_seconds) - state["time"]
-                if dt <= 0 or dt > 2.0:
-                    continue
-                if np.linalg.norm(point - state["point"]) > 0.6 + 9.0 * dt:
+                if dt <= 0:
                     continue
                 same = raw == state["raw"]
+                image_cost = _image_association_cost(state, row, dt)
+                if image_cost is not None and not np.isfinite(image_cost):
+                    continue
+                jumping_continuity = (
+                    image_cost is not None and dt <= 0.2 and image_cost < 0.6
+                )
+                if same and row.court_y_m > 10.5 and not jumping_continuity:
+                    continue
+                if (
+                    not same
+                    and (not 0 <= row.court_y_m <= 9.0 or not 0 <= row.court_x_m <= 9.0)
+                    and not jumping_continuity
+                ):
+                    continue
+                image_distance = None
+                if state.get("image") is not None and hasattr(row, "bbox_center_x"):
+                    image = np.array([row.bbox_center_x, row.bbox_center_y])
+                    image_distance = float(np.linalg.norm(image - state["image"]))
+                image_continuity = (
+                    same
+                    and dt <= 0.25
+                    and image_distance is not None
+                    and image_distance < max(30, (row.bbox_y2 - row.bbox_y1) * 0.6)
+                )
+                if (
+                    image_cost is None
+                    and not image_continuity
+                    and np.linalg.norm(point - state["point"]) > 0.6 + 9.0 * dt
+                ):
+                    continue
                 appearance_distance = 0.0
                 histogram = getattr(row, "appearance_hist", None)
                 if histogram is not None and state.get("appearance") is not None:
@@ -76,13 +106,51 @@ def assign_near_side_roster_slots(
                             np.sqrt(np.maximum(0, target * observed)).sum()
                         )
                         appearance_distance = float(np.sqrt(max(0, 1 - affinity)))
-                        if appearance_distance > (0.8 if same else 0.45):
+                        anchor = state.get("anchor_appearance")
+                        if isinstance(anchor, (list, np.ndarray)):
+                            anchor_affinity = np.sqrt(
+                                np.maximum(0, np.asarray(anchor) * observed)
+                            ).sum()
+                            anchor_distance = float(
+                                np.sqrt(max(0, 1 - anchor_affinity))
+                            )
+                            if anchor_distance > 0.65:
+                                continue
+                            appearance_distance = max(
+                                appearance_distance, anchor_distance * 0.7
+                            )
+                        if appearance_distance > (
+                            0.65 if image_cost is not None else 0.8 if same else 0.45
+                        ):
                             continue
                 if not same and dt > 0.75:
                     continue
+                if dt > 2.0:
+                    # Only an original ID with matching appearance can reopen a
+                    # long gap. Unknown fragments cannot replace roster people.
+                    if (
+                        not same
+                        or raw != seed
+                        or histogram is None
+                        or appearance_distance > 0.45
+                    ):
+                        continue
+                    costs[slot, j] = 0.5 + appearance_distance
+                    continue
                 prediction = state["point"] + state["velocity"] * min(dt, 0.3)
+                if image_cost is not None:
+                    # Raw IDs can switch to opponents during overlap. Motion
+                    # and uniform appearance must outrank the continuity bonus.
+                    costs[slot, j] = (
+                        2 * image_cost + 2 * appearance_distance + (0 if same else 0.12)
+                    )
+                    continue
                 costs[slot, j] = (
-                    np.linalg.norm(point - prediction)
+                    (
+                        min(2, np.linalg.norm(point - prediction)) * 0.3
+                        if image_continuity
+                        else np.linalg.norm(point - prediction)
+                    )
                     + (0.0 if same else 1.5)
                     + appearance_distance
                 )
@@ -95,18 +163,38 @@ def assign_near_side_roster_slots(
             point = np.array([row.court_x_m, row.court_y_m], dtype=float)
             previous = states.get(slot)
             velocity = np.zeros(2)
+            image = (
+                np.array([row.bbox_center_x, row.bbox_center_y])
+                if hasattr(row, "bbox_center_x")
+                else None
+            )
+            image_velocity = np.zeros(2)
             if previous is not None:
                 dt = float(row.timestamp_seconds) - previous["time"]
                 velocity = (
                     0.5 * previous["velocity"] + 0.5 * (point - previous["point"]) / dt
                 )
+                if image is not None and previous.get("image") is not None:
+                    image_velocity = (
+                        0.5 * previous["image_velocity"]
+                        + 0.5 * (image - previous["image"]) / dt
+                    )
+                    speed = np.linalg.norm(image_velocity)
+                    if speed > 2000:
+                        image_velocity *= 2000 / speed
             states[slot] = dict(
                 point=point,
                 velocity=velocity,
                 raw=int(row.raw_track_id),
                 time=float(row.timestamp_seconds),
-                appearance=previous.get("appearance")
-                if previous is not None
+                image=image,
+                image_velocity=image_velocity,
+                image_height=float(row.bbox_y2 - row.bbox_y1)
+                if hasattr(row, "bbox_y2")
+                else None,
+                appearance=_updated_appearance(previous, row),
+                anchor_appearance=previous.get("anchor_appearance")
+                if previous
                 else getattr(row, "appearance_hist", None),
             )
             out.at[row.Index, "team_player"] = True
@@ -117,6 +205,89 @@ def assign_near_side_roster_slots(
                 if int(row.raw_track_id) == seed_ids[slot]
                 else "short_gap_reassociation_review_required"
             )
+    return _recover_anchored_tracklets(out, seed_frame)
+
+
+def _image_association_cost(state, row, dt):
+    if state.get("image") is None or not hasattr(row, "bbox_center_x"):
+        return None
+    point = np.array([row.bbox_center_x, row.bbox_center_y])
+    # Occlusion often changes a box's centre abruptly. Limit extrapolation so
+    # a single partial box cannot send the identity prediction off-screen.
+    prediction = state["image"] + state["image_velocity"] * min(dt, 0.1)
+    height = max(40, state["image_height"], row.bbox_y2 - row.bbox_y1)
+    residual = float(np.linalg.norm(point - prediction))
+    gate = height * 0.35 + 600 * min(dt, 0.75)
+    if not np.isfinite(residual) or residual > gate:
+        return float("inf")
+    return residual / max(40, height * 0.5)
+
+
+def _updated_appearance(previous, row):
+    observed = getattr(row, "appearance_hist", None)
+    old = previous.get("appearance") if previous else None
+    if not isinstance(observed, (list, np.ndarray)):
+        return old
+    if old is None:
+        return observed
+    if int(row.raw_track_id) != previous["raw"]:
+        return old
+    updated = 0.9 * np.asarray(old) + 0.1 * np.asarray(observed)
+    return (updated / max(1e-9, updated.sum())).tolist()
+
+
+def _recover_anchored_tracklets(out, seed_frame):
+    """Use later identity evidence to fill observed (not interpolated) tracklets.
+
+    A raw tracklet must have three agreeing anchors. Conflicting identities,
+    appearance changes, duplicate roster slots, and implausible motion abstain.
+    """
+    for _, raw in out[out.frame_number >= seed_frame].groupby("raw_track_id"):
+        raw = raw.sort_values("frame_number")
+        splits = raw.timestamp_seconds.diff().gt(0.5).cumsum()
+        for _, tracklet in raw.groupby(splits):
+            anchors = tracklet[tracklet.team_player]
+            identities = anchors.roster_id.unique()
+            if len(anchors) < 3 or len(identities) != 1:
+                continue
+            identity = identities[0]
+            for row in tracklet[~tracklet.team_player].itertuples():
+                if not (-2 <= row.court_x_m <= 11 and -3 <= row.court_y_m <= 10.5):
+                    continue
+                if (
+                    (out.frame_number == row.frame_number) & (out.roster_id == identity)
+                ).any():
+                    continue
+                anchor = anchors.iloc[
+                    (anchors.timestamp_seconds - row.timestamp_seconds).abs().argmin()
+                ]
+                dt = abs(float(anchor.timestamp_seconds - row.timestamp_seconds))
+                if (
+                    dt > 2
+                    or np.hypot(
+                        row.court_x_m - anchor.court_x_m,
+                        row.court_y_m - anchor.court_y_m,
+                    )
+                    > 0.6 + 9 * dt
+                ):
+                    continue
+                target = anchor.get("appearance_hist")
+                histogram = getattr(row, "appearance_hist", None)
+                if isinstance(target, (list, np.ndarray)) and isinstance(
+                    histogram, (list, np.ndarray)
+                ):
+                    affinity = np.sqrt(
+                        np.maximum(0, np.asarray(target) * np.asarray(histogram))
+                    ).sum()
+                    if np.sqrt(max(0, 1 - affinity)) > 0.55:
+                        continue
+                for key, value in dict(
+                    team_player=True,
+                    team_side="near_side_backview",
+                    roster_id=identity,
+                    identity_method="offline_tracklet_review_required",
+                ).items():
+                    out.at[row.Index, key] = value
     return out
 
 

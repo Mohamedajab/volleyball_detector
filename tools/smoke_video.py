@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--frame", type=int, default=0)
     parser.add_argument("--seconds", type=float, default=2)
     parser.add_argument("--url", default="http://127.0.0.1:8000")
+    parser.add_argument("--report", type=Path, default=Path("output/site-smoke.json"))
     args = parser.parse_args()
     with httpx.Client(base_url=args.url, timeout=180) as client:
         with args.video.open("rb") as file:
@@ -116,9 +117,8 @@ def main():
             contacts=len(result["contacts"]),
             warnings=result["warnings"],
         )
-        Path("output/site-smoke.json").write_text(
-            json.dumps(report, indent=2), encoding="utf-8"
-        )
+        report["models"] = result["models"]
+        args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report, indent=2), flush=True)
 
 

@@ -85,6 +85,7 @@ function settings() {
     confidence: Number($("#confidence").value),
     ball_confidence: Number($("#ball-confidence").value),
     tiled_ball: $("#tiled-ball").checked,
+    ball_backend: $("#ball-backend").value,
     duration_seconds: Number($("#duration").value),
     selected_player_id: Number($("#selected-player").value),
   };
@@ -96,10 +97,16 @@ function restoreSettings(s) {
   $("#confidence").value = s.confidence;
   $("#ball-confidence").value = s.ball_confidence;
   $("#tiled-ball").checked = s.tiled_ball;
+  $("#ball-backend").value = s.ball_backend || "temporal";
   $("#duration").value = s.duration_seconds;
   updateThresholds();
 }
 function updateThresholds() {
+  const temporal = $("#ball-backend").value === "temporal";
+  $("#ball-confidence").min = temporal ? "0.5" : "0.05";
+  if (temporal && Number($("#ball-confidence").value) < 0.5)
+    $("#ball-confidence").value = "0.5";
+  $("#tiled-ball").disabled = temporal;
   for (const name of ["confidence", "ball-confidence"])
     $(`#${name}-value`).textContent = Number($(`#${name}`).value).toFixed(2);
 }
@@ -130,6 +137,7 @@ function progress(job) {
   ])
     $(`#${id}`).disabled = busy;
   $$(".settings input,.settings select").forEach((el) => (el.disabled = busy));
+  if (!busy) updateThresholds();
 }
 async function pollJob() {
   clearTimeout(state.poll);
@@ -601,13 +609,17 @@ function prepareResults() {
       state.trackingFrames.set(row.frame_number, []);
     state.trackingFrames.get(row.frame_number).push(row);
   }
-  state.ballFrames = new Map(r.ball.map((b) => [b.frame_number, b]));
+  state.ballFrames = new Map(r.ball.map((b) => [b.frame_number, {
+    ...b,
+    court_x_m: b.world_x_m ?? b.court_x_m,
+    court_y_m: b.world_y_m ?? b.court_y_m,
+  }]));
   $("#bundle").href = url("/bundle");
   $("#bundle").hidden = false;
   const distance = r.players.reduce((sum, p) => sum + (p.distance_m || 0), 0),
     coverage = r.players.reduce((sum, p) => sum + (p.coverage_pct || 0), 0) / 6;
   $("#metric-strip").innerHTML =
-    `<div><span>Team distance estimate</span><strong>${fmt(distance)}<small>m</small></strong></div><div><span>Mean player coverage</span><strong>${fmt(coverage, 0)}<small>%</small></strong></div><div><span>Contact candidates</span><strong>${r.contacts.length}<small>review required</small></strong></div><div><span>Confirmed ball frames</span><strong>${r.ball.length}</strong></div>`;
+    `<div><span>Team distance estimate</span><strong>${fmt(distance)}<small>m</small></strong></div><div><span>Mean player coverage</span><strong>${fmt(coverage, 0)}<small>%</small></strong></div><div><span>Contact candidates</span><strong>${r.contacts.length}<small>review required</small></strong></div><div><span>Detected ball frames</span><strong>${r.ball.length}</strong></div>`;
   $("#quality-content").innerHTML =
     r.players
       .map(
@@ -785,6 +797,7 @@ $("#previous-frame").onclick = safe(() => loadFrame(state.frame - 1));
 $("#next-frame").onclick = safe(() => loadFrame(state.frame + 1));
 $("#confidence").oninput = updateThresholds;
 $("#ball-confidence").oninput = updateThresholds;
+$("#ball-backend").onchange = updateThresholds;
 canvas.onclick = safe((e) => {
   const p = pointAt(e);
   if (state.tool === "corners" && state.corners.length < 4) {

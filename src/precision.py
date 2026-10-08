@@ -104,3 +104,23 @@ def evaluate_ball_labels(labels, predictions, tolerance_px=12):
         mean_error_px=float(np.mean(errors)) if errors else None,
         tolerance_px=tolerance_px,
     )
+
+
+def filter_ball_outliers(df, frame_width):
+    """Reject isolated teleports using both neighbours; preserve impact turns."""
+    if len(df) < 3:
+        return df.copy()
+    out = df.sort_values("frame_number").reset_index(drop=True).copy()
+    keep = np.ones(len(out), dtype=bool)
+    points = out[["ball_center_x", "ball_center_y"]].to_numpy(dtype=float)
+    frames = out.frame_number.to_numpy()
+    for i in range(1, len(out) - 1):
+        if frames[i] - frames[i - 1] > 5 or frames[i + 1] - frames[i] > 5:
+            continue
+        incoming = np.linalg.norm(points[i] - points[i - 1])
+        outgoing = np.linalg.norm(points[i + 1] - points[i])
+        neighbours = np.linalg.norm(points[i + 1] - points[i - 1])
+        gate = frame_width * 0.10
+        if incoming > gate and outgoing > gate and neighbours < gate:
+            keep[i] = False
+    return out[keep].reset_index(drop=True)

@@ -224,14 +224,11 @@ def estimate_contacts(
         int(frame): group for frame, group in team.groupby("frame_number")
     }
     events = []
-    last_contact_frame = -10_000
 
     for index in range(1, len(balls) - 1):
         ball = balls.iloc[index]
         before, after = balls.iloc[index - 1], balls.iloc[index + 1]
         frame_number = int(ball.frame_number)
-        if frame_number - last_contact_frame < CONTACT_COOLDOWN_FRAMES:
-            continue
         if float(ball.timestamp_seconds - before.timestamp_seconds) > 0.2:
             continue
         if float(after.timestamp_seconds - ball.timestamp_seconds) > 0.2:
@@ -255,8 +252,7 @@ def estimate_contacts(
         dt_out = float(after.timestamp_seconds - ball.timestamp_seconds)
         if dt_in <= 0 or dt_out <= 0:
             continue
-        incoming /= dt_in
-        outgoing /= dt_out
+        incoming, outgoing = _contact_velocities(balls, index)
         incoming_norm = float(np.linalg.norm(incoming))
         outgoing_norm = float(np.linalg.norm(outgoing))
         if incoming_norm < max(fps, 1) or outgoing_norm < max(fps, 1):
@@ -302,7 +298,7 @@ def estimate_contacts(
             hand_distance = min(
                 float(np.linalg.norm(ball_pixel - hand)) for hand in hands
             )
-            threshold = bbox_height * (0.38 if pose_hands else 0.25)
+            threshold = max(10.0, bbox_height * (0.26 if pose_hands else 0.22))
             if hand_distance <= threshold:
                 candidates.append(
                     (hand_distance / threshold, hand_distance, pose_hands, player)
@@ -331,9 +327,7 @@ def estimate_contacts(
                 (float(player.court_x_m), float(player.court_y_m)),
                 (float(ball.ball_center_x), float(ball.ball_center_y)),
             )
-            tolerance = max(
-                10.0, (float(player.bbox_x2) - float(player.bbox_x1)) * 0.35
-            )
+            tolerance = 8.0
             if fitted is not None and residual <= tolerance:
                 height = round(float(fitted), 2)
                 height_note = f"vertical fit residual {residual:.1f} px"
@@ -394,9 +388,39 @@ def estimate_contacts(
                 ),
             }
         )
-        last_contact_frame = frame_number
+    # Select the best-supported frame around a touch, not the first noisy
+    # frame that crosses a threshold. Cooldown is expressed in seconds.
+    accepted = []
+    for event in sorted(events, key=lambda e: -e["event_confidence"]):
+        if not any(
+            abs(event["timestamp_seconds"] - old["timestamp_seconds"]) < 0.28
+            for old in accepted
+        ):
+            accepted.append(event)
+    return pd.DataFrame(
+        sorted(accepted, key=lambda e: e["frame_number"]), columns=columns
+    )
 
-    return pd.DataFrame(events, columns=columns)
+
+def _contact_velocities(balls, index):
+    """Fit each side of a possible impact separately, preserving sharp turns."""
+    centre = float(balls.iloc[index].timestamp_seconds)
+    vectors = []
+    for sample in (
+        balls.iloc[max(0, index - 5) : index + 1],
+        balls.iloc[index : index + 6],
+    ):
+        sample = sample[(sample.timestamp_seconds - centre).abs() <= 0.2]
+        t = sample.timestamp_seconds.to_numpy(dtype=float) - centre
+        degree = 2 if len(sample) >= 4 else 1
+        velocities = []
+        for coordinate in ("ball_center_x", "ball_center_y"):
+            coefficients = np.polyfit(
+                t, sample[coordinate].to_numpy(dtype=float), degree
+            )
+            velocities.append(float(coefficients[-2]))
+        vectors.append(np.asarray(velocities))
+    return vectors
 
 
 def estimate_team_box_score(

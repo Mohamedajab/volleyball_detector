@@ -1,0 +1,13 @@
+{
+  "author": "Alexander Sigatchov",
+  "model": "VballNetV4c_seq9_grayscale_20260908_213829",
+  "source": "https://github.com/asigatchov/fast-volleyball-tracking-inference",
+  "revision": "3aad1b98b5b744afb0100418e95892a5b0c23865",
+  "original_path": "models/VballNetV4c_seq9_grayscale_20260908_213829.onnx",
+  "sha256": "8eea11cc5c881fa008ec55b0f5732ab79f2e0e1833d7f586e680f3aaa98e4b8c",
+  "license": "MIT; see VBALLNET_LICENSE.txt",
+  "input": "float32 grayscale [1,9,288,512], pixels divided by 255",
+  "output": "[1,18,288,512]; nine heatmaps followed by nine radius maps",
+  "radius_unit": "fraction of original frame width",
+  "note": "Pretrained third-party model, not trained by this project. The author's example may overlap training; test scores on it are smoke-test evidence, not held-out generalisation."
+}

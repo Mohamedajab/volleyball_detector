@@ -329,6 +329,10 @@ def generate_team_ball_court_map(
 
     if not ball.empty:
         projected = ball[["court_x_m", "court_y_m"]].copy()
+        if "world_x_m" in ball:
+            fitted = ball.world_x_m.notna() & ball.world_y_m.notna()
+            projected.loc[fitted, "court_x_m"] = ball.loc[fitted, "world_x_m"]
+            projected.loc[fitted, "court_y_m"] = ball.loc[fitted, "world_y_m"]
         projected.loc[ball.timestamp_seconds.diff() > 0.25] = np.nan
         ax.plot(
             projected["court_x_m"],
@@ -336,11 +340,11 @@ def generate_team_ball_court_map(
             color="#1f5eff",
             linewidth=1.6,
             alpha=0.8,
-            label="Ball image projection (not 3D)",
+            label="Ball: flight estimate / floor fallback",
         )
         ax.scatter(
-            ball["court_x_m"],
-            ball["court_y_m"],
+            projected["court_x_m"],
+            projected["court_y_m"],
             c=ball["frame_number"],
             cmap="cool",
             s=20,

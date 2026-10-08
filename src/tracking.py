@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Callable
 
 import cv2
@@ -337,6 +339,7 @@ def run_tracking_on_video(
     cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
     frame_number = start_frame
     yolo_tracker_failed = False
+    tracker_directory = None
 
     if use_yolo_tracker:
         detector_model.predictor = None
@@ -344,6 +347,17 @@ def run_tracking_on_video(
         detector_model.callbacks.pop("on_predict_postprocess_end", None)
 
     try:
+        if use_yolo_tracker:
+            import yaml
+            from ultralytics.utils.checks import check_yaml
+
+            config = yaml.safe_load(Path(check_yaml(tracker_backend)).read_text())
+            config["track_high_thresh"] = float(confidence_threshold)
+            config["new_track_thresh"] = float(confidence_threshold)
+            config["track_low_thresh"] = min(0.1, float(confidence_threshold))
+            tracker_directory = TemporaryDirectory(prefix="volleyball-tracker-")
+            tracker_path = Path(tracker_directory.name) / "tracker.yaml"
+            tracker_path.write_text(yaml.safe_dump(config), encoding="utf-8")
         while True:
             if frame_limit is not None and frame_number - start_frame >= frame_limit:
                 break
@@ -358,9 +372,13 @@ def run_tracking_on_video(
                 try:
                     results = detector_model.track(
                         frame,
-                        persist=frame_number > start_frame,
-                        tracker=tracker_backend,
-                        conf=confidence_threshold,
+                        # State was cleared once above. Always register persistent
+                        # callbacks, including on older supported Ultralytics.
+                        persist=True,
+                        tracker=str(tracker_path),
+                        # ByteTrack/BoT-SORT need weak detections for their second
+                        # association stage. Filtering them first caused ID churn.
+                        conf=min(confidence_threshold, 0.1),
                         imgsz=1280,
                         verbose=False,
                     )
@@ -406,5 +424,7 @@ def run_tracking_on_video(
                 )
     finally:
         cap.release()
+        if tracker_directory is not None:
+            tracker_directory.cleanup()
 
     return records

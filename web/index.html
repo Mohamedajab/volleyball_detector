@@ -14,7 +14,7 @@
         <i data-lucide="volleyball"></i>
         <div>
           <h1>AI Volleyball Performance Analyzer</h1>
-          <span>VIDEO WORKSPACE <b>2.0</b></span>
+          <span>VIDEO WORKSPACE <b>3.0</b></span>
         </div>
       </div>
       <div class="header-actions">
@@ -76,19 +76,22 @@
               step="0.05"
               value="0.35"
           /></label>
+          <label>Ball model<select id="ball-backend">
+            <option value="temporal">VballNet V4</option>
+            <option value="yolo">YOLO comparison</option>
+          </select></label>
           <label
-            >Ball threshold <output id="ball-confidence-value">0.20</output
+            >Ball threshold <output id="ball-confidence-value">0.50</output
             ><input
               id="ball-confidence"
               type="range"
               min="0.05"
               max="0.9"
               step="0.05"
-              value="0.2"
+              value="0.5"
           /></label>
           <label class="check-label"
-            ><input id="tiled-ball" type="checkbox" checked />Small-ball tiled
-            inference</label
+            ><input id="tiled-ball" type="checkbox" checked />YOLO fallback tiling</label
           >
           <label
             >Analysis duration (seconds)<input
@@ -334,10 +337,10 @@
                 ></canvas>
                 <div class="map-legend">
                   <span><b class="team-dot"></b>Near-side team</span
-                  ><span><b class="ball-dot"></b>Ball projection</span>
+                  ><span><b class="ball-dot"></b>Ball estimate</span>
                 </div>
                 <p id="map-note">
-                  Ball projection is not its true 3D position.
+                  Conditional flight estimate; otherwise floor projection.
                 </p>
               </section>
               <details id="quality" hidden>
