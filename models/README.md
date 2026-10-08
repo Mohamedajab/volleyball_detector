@@ -1,13 +1,26 @@
 # Model Files
 
-Place YOLO model files in this folder.
+Only load weights from sources you trust. PyTorch weight files can contain executable serialized content. Review model/data licenses before public or commercial deployment, including [Ultralytics licensing](https://www.ultralytics.com/license).
 
-Recommended filenames:
+| Filename | Purpose |
+| --- | --- |
+| `yolo26s.pt` | Default general player/sports-ball detector; official weights downloaded on first inference if absent |
+| `best.pt` | Local custom player weights, used only with Local player weights in the website |
+| `ball.pt` | A validated volleyball-specific YOLO detector; preferred over general sports-ball weights |
+| `yolov8n.pt` | Smaller player detector for slower computers |
+| `yolov8n-pose.pt` | Local pose weights; otherwise the loader attempts official YOLO26 Nano Pose |
+| `vballnet.onnx` | Optional three-frame volleyball heatmap model; takes priority over YOLO ball inference when present |
 
-- `best.pt` for a custom player detector
-- `ball.pt` for a custom volleyball detector
-- `yolov8n-pose.pt` for local pose weights
+The original project's tracked `best.pt` and pose file are retained. Newly downloaded/trained `.pt` and `.onnx` files are ignored by Git. Model age or size does not establish accuracy on a new volleyball clip.
 
-YOLO26 small is the default player detector. Choose `custom/local` in the app to use `best.pt`. The ball pipeline prefers `ball.pt`, then falls back to the general sports-ball class. Pose falls back to YOLO26 nano pose when local weights are absent.
+## Optional Temporal Ball Backend
 
-Large weights are ignored by Git. Train ball weights with `tools/train_ball_model.py` after preparing YOLO-format labels.
+Install `python -m pip install -r requirements-ml.txt`. Obtain an appropriate ONNX model from the [VballNet author repository](https://github.com/asigatchov/vball-net), verify its provenance, licensing and validation data, and place it at `models/vballnet.onnx`.
+
+Supported contract: one float32 RGB input `[1,9,H,W]` made from three consecutive frames normalized to 0-1, and output probability heatmaps `[1,3,H,W]`, ordered oldest to newest. H and W must be fixed positive integers. No padding/duplication of initial frames is reported as observed tracking. The first two frames have no temporal prediction.
+
+This adapter is contract-tested, not benchmarked with the author's weights. A file with the right name but a different contract fails with a visible job error instead of silently producing incorrect coordinates. YOLO tiled-inference settings are not used by the temporal backend; its heatmap threshold is at least 0.5.
+
+## Training
+
+Use the website to label ball centres/radii and explicit invisible frames. `tools/export_ball_dataset.py` exports YOLO images/labels using disjoint video IDs for train/validation/test. Inspect labels and train with `tools/train_ball_model.py --data training/ball_dataset/ball.yaml --device 0`. Evaluate on unseen matches before promoting the trained `best.pt` to `models/ball.pt`. Training is not performed automatically on unverified predictions.

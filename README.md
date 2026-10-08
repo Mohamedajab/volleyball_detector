@@ -1,195 +1,233 @@
 # AI Volleyball Performance Analyzer
 
+A local-first volleyball analysis website by **Mohamed Ajab**.
+
 ## Overview
 
-AI Volleyball Performance Analyzer is a Streamlit web application for analysing volleyball clips. It lets a user upload a video, manually calibrate the court, detect and track players, select one player, estimate movement and jump metrics, and export an annotated video plus tracking CSV.
+Upload a back-view volleyball clip, calibrate the court, lock the camera-side six-player team, and review movement and ball-contact candidates in a browser. The former Streamlit entrypoint has been replaced by a FastAPI website with a standalone HTML/CSS/JavaScript frontend.
 
-The project is inspired by professional sports analytics platforms such as Balltime, but it is an academic and portfolio-focused implementation rather than a production-grade biomechanics system.
+Inspired by platforms such as Balltime, this is an academic/portfolio implementation, not a copy of their proprietary software or a validated professional measurement system. **No claim of perfect or benchmarked volleyball accuracy is made.**
 
 ## Key Features
 
-- Streamlit web interface with a guided step-by-step workflow
-- Manual volleyball court calibration using four selected court corners
-- Homography mapping from camera pixels to real-world court coordinates in metres
-- Volleyball court line overlay on the calibration preview and output video
-- YOLO26 player detection by default, with larger and local custom-weight choices
-- Back-view near-side team mode for the six players facing the net away from camera
-- Appearance-assisted BoT-SORT tracking, with ByteTrack, OC-SORT and centroid alternatives
-- Explicit six-player roster lock with stable P1-P6 identities independent of court rotation
-- Temporal ball tracking, best used with volleyball-trained models/ball.pt
-- Two-point net-tape calibration for metric contact-height estimates
-- Wrist pose analysis focused around likely ball contacts
-- Team box-score style CSVs for movement, contacts, attack-touch guesses, set-touch guesses, and reception/pass-touch guesses
-- Selected-player movement trail and stats overlay in the exported video
-- Top-down court maps for team/player movement and ball trajectory
-- Movement distance, average speed, tracked time, and approximate jump estimates
-- Downloadable `CSV`, annotated video, and court map outputs
+- Responsive video workspace with background jobs, progress, cancellation and session recovery.
+- Four-corner calibration, numeric-coordinate fallback, metric court-line overlays and a synchronized 2D map.
+- YOLO26 Small player detection, BoT-SORT appearance assistance or ByteTrack.
+- Exactly six manually confirmed near-side teammates, exposed as P1-P6 rather than an ever-growing roster.
+- Manual jersey labels and highlighted-player selection. Jersey numbers are not automatically recognized.
+- Gap-aware median-smoothed positions, estimated distance/speed, tracked time and visible-frame coverage.
+- Overlapping SAHI tiles for small-ball detection, followed by temporal association; no brightness fallback masquerading as neural detections.
+- Optional three-frame VballNet-compatible ONNX ball heatmaps.
+- Confidence-filtered pose wrists near detected balls, conservative contact candidates, and optional net-tape height calibration.
+- Manual ball/ground-point contact-height measurements, explicit reviewed stat events, and editable contact review.
+- Kills, attack errors/attempts, hitting percentage, serves, aces, service errors, assists, digs and blocks counted **only from reviewed events**.
+- H.264 video with browser seeking, tracking/contact/stat CSVs, court PNG and a ZIP export.
+- Human ball labels, per-session precision/recall at a 12-pixel tolerance, and a video-separated training-dataset exporter.
 
 ## Demo Workflow
 
-1. Start the app with `streamlit run app.py`.
-2. Upload a volleyball video.
-3. Choose a clear calibration frame.
-4. Select the four court corners in this order:
-   near left, near right, far right, far left.
-5. Confirm the court overlay preview.
-6. Run a short detection/tracking preview.
-7. Pick a frame showing all six teammates, lock those six detections, and choose P1-P6 for the highlighted trail.
-8. Process the full video.
-9. Download:
-   `output/annotated_video.mp4`, `output/player_tracking.csv`, and `output/top_down_court.png`.
+1. Start with `python app.py` and open [the local website](http://127.0.0.1:8000).
+2. Upload a clean MP4, MOV, AVI or MKV. Prefer one short rally filmed with a fixed camera behind the baseline.
+3. Choose the first analysis frame where the full court and all six teammates are visible.
+4. Mark **near left, near right, far right, far left**. Coordinates refer to the full 18 m court, not just the near half.
+5. Optionally mark the net tape directly above the left and right **court sidelines**, not the outside net posts. Set its known height (e.g. 2.43 m or 2.24 m).
+6. Save calibration and run the three-second tracking preview.
+7. Select a preview frame, click exactly six near-side player boxes, optionally enter jersey labels, and lock the roster.
+8. Choose a highlighted player and analysis duration. A duration of 0 processes the remaining video from the calibration frame.
+9. Generate analysis. Scrub the annotated video and inspect the court map, movement table and coverage.
+10. Review contact candidates, correct their player/event, and check Reviewed. Add missed stat events manually. Height mode needs both net endpoints; mark the ball centre and its assumed vertical ground point.
+11. Export the results. Ball-label mode supports visible ball centres and explicitly reviewed invisible frames.
+
+Changing the player model, detection threshold or tracker requires another preview and roster lock. Calibration changes invalidate older analysis. Other settings and the highlighted player may be changed before analysis.
 
 ## Tech Stack
 
-- Python
-- Streamlit
-- OpenCV
-- Ultralytics YOLO26
-- NumPy
-- Pandas
-- SciPy
-- Matplotlib
-- streamlit-image-coordinates
+Python, FastAPI, Uvicorn, OpenCV, Ultralytics, PyTorch, SAHI, SciPy, NumPy, Pandas, Matplotlib and bundled FFmpeg. The browser uses standard JavaScript, Canvas and locally packaged Lucide icons. ONNX Runtime is optional.
+
+**Node.js is not required to run the website.** It is only needed for frontend development tools and browser tests. There is no CDN dependency and no Streamlit dependency.
 
 ## System Architecture
 
 ```text
-app.py
+app.py                       Local website server
+web/
+  index.html                 Application workspace
+  app.js                     Calibration, playback, review and exports
+  styles.css                 Responsive layout
+  vendor/                    Lucide icons and upstream license
 src/
-  config.py          App constants, model paths, court dimensions
-  video_utils.py     Upload handling, frame extraction, video metadata
-  detection.py       YOLO model loading and player detection
-  tracking.py        Multi-object tracking and frame observations
-  roster.py          Locked six-player identity association
-  calibration.py     Homography, court mapping, court line overlay
-  camera_3d.py       Net-tape vertical calibration and height fitting
-  pose_enrichment.py Wrist pose around tracked-ball frames
-  analysis.py        Movement metrics and approximate jump detection
-  visualisation.py   Bounding boxes, trails, overlays, top-down map
-  ball_tracking.py   Temporal ball association and motion fallback
-  stat_sheet.py      Reviewed volleyball stat calculations
-  export_utils.py    CSV and annotated video export
+  web_api.py                 Validated HTTP API, session isolation, jobs
+  pipeline.py                End-to-end inference and output orchestration
+  config.py                  Relative paths and court constants
+  video_utils.py             Frame extraction and metadata
+  detection.py               Neural models and confidence-filtered pose
+  tracking.py                Player tracking and observations
+  roster.py                  Six-person identity gates
+  precision.py               SAHI inference, smoothing, ball evaluation
+  temporal_ball.py           Optional three-frame ONNX adapter
+  calibration.py             Homography and court-line projection
+  camera_3d.py               Vertical calibration and height fitting
+  pose_enrichment.py         Targeted wrist inference
+  volleyball_metrics.py      Movement and contact candidates
+  analysis.py                Movement helpers and legacy jump research
+  stat_sheet.py              Human-reviewed official-style counts
+  visualisation.py           Annotation and map export
+  export_utils.py            Video and CSV writers
+tools/                       Dataset export, training, smoke tests
+tests/                       API, geometry, roster and metrics tests
+models/                      Local trusted weights
+uploads/<session UUID>/      Input videos, excluded from Git
+output/sessions/<UUID>/      Independent analysis outputs, excluded from Git
 ```
+
+One worker processes inference jobs in sequence, avoiding shared mutable model/tracker state between videos. Sessions persist locally; refresh or reopen the same `?video=UUID` URL to resume. Server restarts mark interrupted jobs for retry.
 
 ## How It Works
 
 ### Video Upload
 
-The app saves uploaded clips into `uploads/` and reads metadata such as FPS, duration, frame count, and resolution with OpenCV.
+Uploads are limited to 2 GB, saved under generated session IDs, and checked with OpenCV. Frames are served at their original resolution so click coordinates do not depend on screen size. MP4/H.264 is the most reliable input.
 
 ### Court Calibration
 
-The user selects four court corners on a clear frame. Manual calibration is the default because it is more reliable than automatic court detection for varied camera angles and university-project footage.
+OpenCV validates a convex, non-crossed four-corner polygon. The target coordinates are `(0,0), (9,0), (9,18), (0,18)`. The near team plays in approximately `0 <= y <= 9`.
 
 ### Homography Mapping
 
-OpenCV computes a perspective transform from selected image pixels to a real volleyball court:
+The bottom centre of each player box is mapped to court metres. Inverse homography draws boundaries, the centre line at 9 m, and attack lines at 6 m and 12 m. This transformation applies to points on the **floor plane only**. Jumping feet are not ground-truth floor locations.
 
-- Width: 9 metres
-- Length: 18 metres
-- Centre line: 9 metres
-- Attack lines: 6 metres and 12 metres from one baseline
+### Player Detection And Tracking
 
-Detected player foot positions use the bottom centre of each bounding box and are mapped into court metres.
+YOLO26 Small is the default; local player weights and YOLOv8 Nano are available. BoT-SORT uses appearance assistance and motion; ByteTrack is a fallback. Short-gap recovery also checks the confirmed player's torso-colour histogram. Raw IDs can still fragment or swap. The confirmed roster never grows beyond six, never borrows another locked player's original raw ID, and leaves long/ambiguous gaps missing. Reassociated IDs are flagged for review. Coverage reports visibility, **not identity accuracy**.
 
-### Player Detection
+### Ball Detection
 
-The default detector is YOLO26 small at 1280-pixel inference. The sidebar also offers YOLO26 medium, YOLO11 small, and local custom weights. Official weights download on first use. A custom detector belongs at models/best.pt and must expose a person, player, or athlete class.
+The default ball model is `models/ball.pt` when present, otherwise the general YOLO26 sports-ball class. SAHI overlapping tiles preserve more detail for small objects at a significant CPU cost. Temporal association requires repeated observed detections; it does not invent extrapolated ball positions.
 
-Hand pose uses a local models/yolov8n-pose.pt when present and otherwise tries YOLO26 nano pose. Pose runs only for players nearest the ball on ball-visible frames.
+If `models/vballnet.onnx` exists, the optional temporal backend uses three consecutive RGB frames. See [models/README.md](models/README.md). It is not enabled without appropriate weights and ONNX Runtime.
 
-### Player Tracking
+The court ball path is explicitly an **image-to-floor projection**, not a recovered airborne XY/3D trajectory. A single image ray cannot uniquely determine a ball's world position without additional constraints.
 
-The app is designed for a fixed, centred camera behind the analysed team. Appearance-assisted BoT-SORT is the default. The user selects six near-side detections in one frame. A second global assignment layer keeps P1-P6 using tracker continuity, time gaps, and plausible court movement. The roster never grows beyond six and players are not renamed when they rotate.
+### Movement And Contact Analysis
 
-Long or ambiguous gaps remain missing instead of being assigned to another person. Substitutions require a new roster lock.
+Five-observation median smoothing operates separately across short contiguous track segments. Distance excludes gaps over 0.25 seconds and steps implying speeds above 10 m/s. Estimates still include detection jitter and ground-contact assumptions.
 
-### Ball and Contact Analysis
+Contact candidates require upper-body/wrist proximity and a trajectory change. Labels such as set/attack are guesses, not final stat-sheet decisions. Two known-height net points augment the ground homography into a vertical projection. Height is solved analytically, rejected outside 0-4.5 m or with excessive pixel residual, and assumes a known ground point directly under the ball.
 
-Ball candidates are associated over time; isolated detections and implausible jumps are rejected. Classical motion candidates can extend an established track but cannot start one. Useful accuracy requires a volleyball-specific models/ball.pt.
+Height refers approximately to the **ball centre**, not a precisely measured hand/ball contact surface. Manual ground-point selection improves control but does not remove monocular depth ambiguity.
 
-Four court corners measure floor positions. Contact height additionally requires clicks on both net-tape endpoints and the correct official net height. A contact candidate requires wrist proximity plus a ball-path change. Height is fitted above the matched player's ground position and rejected when reprojection error is too large.
-
-The top-down ball map is an image projection onto the floor, not the actual airborne 3D path. Defensible 3D trajectory needs a second synchronized camera or a validated monocular model trained with 3D ground truth.
-
-### Movement and Jump Analysis
-
-Movement distance and speed are calculated from homography-mapped court positions. Unrealistic displacement segments are ignored to reduce tracking error impact.
-
-Jump estimates use bounding-box motion and remain approximate. Contact height uses the separate net-tape geometry and wrist/ball event pipeline. Automatic contacts are review candidates. Kills, errors, aces and assists are calculated only from events checked in the reviewed stat editor.
+The website intentionally reports jump height as unavailable: bounding-box motion alone cannot reliably distinguish a jump from perspective, crouching or player motion. Legacy jump helpers remain as research utilities, not active performance claims.
 
 ## Installation
 
-Create and activate a virtual environment, then install dependencies:
+Python 3.11 or 3.12 is recommended for broad ML-wheel compatibility. The current workspace was also exercised with Python 3.14 on Windows. CPU inference works; a compatible CUDA PyTorch installation improves speed.
 
-```bash
+Windows PowerShell:
+
+```powershell
+git clone https://github.com/Mohamedajab/volleyball_detector.git
+cd volleyball_detector
 python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe app.py
 ```
 
-On macOS/Linux, activate with:
+Already have the repository:
 
-```bash
-source .venv/bin/activate
+```powershell
+git pull
+python -m pip install -r requirements.txt
+python app.py
 ```
 
-## Running the App
+First inference may download official YOLO weights. For offline use, place trusted weights in `models/` in advance. Downloads and missing model errors are shown by the processing job.
 
-```bash
-streamlit run app.py
+## Running The App
+
+```powershell
+python app.py
 ```
 
-The application will open in your browser. If it does not open automatically, use the localhost URL printed by Streamlit.
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Stop older Streamlit processes with Ctrl+C; the website no longer uses `streamlit run app.py`.
+
+If port 8000 is occupied:
+
+```powershell
+python app.py --port 8001
+```
+
+The default server binds to loopback. It is a local website, **not an authenticated public hosting service**. Do not expose it directly to the internet. Production deployment needs authentication, a reverse proxy with body limits, TLS, durable storage, retention controls and a proper job queue.
 
 ## Output Files
 
-Generated files are written to `output/`:
+Each session has independent files in `output/sessions/<UUID>/`:
 
-- `annotated_video.mp4`: Original video with court overlay, player boxes, near-side team highlight, selected-player trail, ball trail when detected, and stats
-- `player_tracking.csv`: Per-frame tracking data for all tracked players
-- `team_players.csv`: Near-side team player movement summary
-- `team_box_score.csv`: Volleyball-style heuristic stat sheet for the near-side team
-- `ball_tracking.csv`: Ball detections and approximate mapped court positions
-- `ball_contacts.csv`: Heuristic ball contact/contact-height events
-- `team_ball_court_map.png`: Top-down team and ball trajectory map
-- `top_down_court.png`: Top-down movement path for the selected player
+| File | Content |
+| --- | --- |
+| `annotated_video.mp4` | H.264 court/player/ball annotations; highlighted player chosen before processing |
+| `player_tracking.csv` | Confirmed-team observations, raw IDs, roster IDs and selected-player flags |
+| `team_players.csv` | Movement estimates, visible frames and coverage for P1-P6 |
+| `ball_tracking.csv` | Observed ball pixels, model source and approximate floor projections |
+| `ball_contacts.csv` | Contact candidates plus subsequent human reviews/manual events |
+| `reviewed_stat_sheet.csv` | Counts from reviewed, classified events only |
+| `top_down_court.png` | Static team path and ball projection |
+| `analysis_manifest.json` | Calibration, matrices, selected roster/settings and limitations |
+| `ball_labels.csv` | Only explicitly human-labelled frames |
+| `analysis.zip` | Available exports bundled |
 
-CSV columns:
+Video timestamps and frame numbers refer to the original clip. A limited-duration run annotates only that interval while preserving the original video timeline. Audio is not retained. Table/CSV reviews update immediately; the encoded video contains the candidates present at generation time. Browser highlighting can change without rewriting that video.
 
-```text
-frame_number, timestamp_seconds, track_id, selected_player,
-bbox_x1, bbox_y1, bbox_x2, bbox_y2,
-bbox_center_x, bbox_center_y,
-foot_pixel_x, foot_pixel_y,
-court_x_m, court_y_m,
-detection_confidence, jump_height_estimate_m, notes
+## Validation And ML Improvement
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m compileall .
+python -m pytest -q
+python -m ruff check app.py src tests --select F
 ```
+
+The migration was exercised end-to-end on a two-second analysis window of an existing 1920x1080 back-view clip: real neural player/ball inference, six-player locking, CSV/PNG output and browser-playable H.264 export. This is a **functional smoke test, not an accuracy benchmark or a full-match validation**.
+
+Browser checks (server running):
+
+```powershell
+npm ci
+npx playwright install chromium
+npm run test:web
+```
+
+`node tools/browser-smoke.mjs --latest` also exercises a completed real-video session created by `tools/smoke_video.py`. Browser screenshots/reports stay in ignored `output/browser-tests/`. Tests cover desktop, 768 px and 390 px layouts, canvas pixels, playback, reviews, exports and refresh.
+
+For genuine model improvement, label multiple complete videos, including explicit negatives. Export **different videos** into train/validation/test splits to avoid adjacent-frame leakage:
+
+```powershell
+python -m tools.export_ball_dataset --train TRAIN_VIDEO_UUID --val VAL_VIDEO_UUID --test TEST_VIDEO_UUID
+python tools/train_ball_model.py --data training/ball_dataset/ball.yaml --epochs 100 --device cpu
+```
+
+Use a GPU device such as `--device 0` for practical training. Inspect exported circular-box labels first; ball radius is manually supplied. Never turn unreviewed frames into negative labels. Compare precision/recall on held-out matches and audit identity swaps and contact-height errors against manual/video reference measurements before promoting weights to `models/ball.pt`. No new trained weights are bundled or claimed here.
 
 ## Limitations
 
-- The app assumes a fixed centred back-view recording. Cuts, zooms, pans and broadcast camera changes invalidate calibration.
-- Court calibration depends on the user selecting accurate court corners.
-- Floor homography does not recover airborne 3D ball position. Net calibration estimates height only at a matched player's horizontal position.
-- Contact height depends on accurate corners, net endpoints, feet, wrists and ball centre. Poor fits are rejected, but accuracy has not yet been measured against ground truth.
-- The general sports-ball model can miss small, blurred or occluded volleyballs. Train a volleyball-specific ball model for useful results.
-- Jump height estimates are approximate and depend on camera angle, detection quality, pose quality, and calibration quality.
-- Appearance tracking can still switch same-uniform players in heavy overlap. P1-P6 are internal identities, not recognized shirt numbers.
-- YOLO detection quality depends on the model weights available in `models/`.
-- The app is designed as a working MVP for portfolio demonstration, not a certified sports science tool and not a clone of Balltime proprietary AI.
+- Fixed-camera, back-view clips with all court corners visible are required. Pans, zooms, cuts and changing lens distortion invalidate the single calibration.
+- Six-player locking limits the roster size; it does not guarantee identity correctness. Similar jerseys, overlapping blockers and long occlusions still cause missed or mistaken associations.
+- Jersey entries are labels, not OCR/ReID training. Substitutions and re-identification after long gaps require another clip/preview.
+- General COCO ball detection is not volleyball-specific training. Motion blur, small balls, occlusion and distant crowds remain difficult. Temporal weights from another dataset also need local validation.
+- Per-session ball scores cover only reviewed frames and can be biased; they are not a global accuracy certification.
+- Contact guesses require review. Zero confirmed contacts does not prove that no contacts happened.
+- Single-camera ball/contact-height estimates depend on camera angle, correct net endpoints, calibration quality, assumed ground position and detection quality. Small reprojection error is not proof of metric accuracy.
+- Airborne ball floor projections and airborne player feet are not true ground positions.
+- Jump height is unavailable in the active workflow. Speed/distance are approximate, not biomechanics measurements.
+- CPU inference, tiled detection and re-encoding are slow. Start with a short rally or a short analysis duration.
+- Cancellation is cooperative between inference frames; model loading and final encoding may finish before cancellation is observed.
+- Local videos and outputs remain on disk until manually removed. They are never committed by the workflow.
+- There is no public-hosting authentication, automatic retention policy or proprietary Balltime model.
 
-## Future Improvements
+## Research And Future Improvements
 
-- Extract and label volleyball frames with tools/extract_ball_frames.py, then train models/ball.pt with tools/train_ball_model.py
-- Add automatic court line detection as an optional helper
-- Evaluate ball precision/recall, identity switches, contact-frame error and height error on labelled clips
-- Add jersey-number OCR with user correction
-- Add team/side segmentation
-- Train a temporal action model for set, attack, serve, pass, dig and block classification
-- Add synchronized second-camera calibration for defensible 3D ball trajectories
-- Add a small sample video and screenshots for the GitHub demo
-- Package the app for deployment on Streamlit Community Cloud
+The implementation decisions and source comparisons are documented in [docs/RESEARCH.md](docs/RESEARCH.md). Priorities are volleyball-specific held-out evaluation, identity-correction timelines, trained jersey recognition, multi-camera or physics-constrained 3D reconstruction, better rally/action models and longer-match performance testing.
 
 ## Author
 
-Mohamed Ajab
+**Mohamed Ajab**
+Academic project rebuilt as a portfolio-oriented sports-video workspace.
