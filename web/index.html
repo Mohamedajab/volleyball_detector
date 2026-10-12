@@ -14,7 +14,7 @@
         <i data-lucide="volleyball"></i>
         <div>
           <h1>AI Volleyball Performance Analyzer</h1>
-          <span>VIDEO WORKSPACE <b>3.0</b></span>
+          <span>VIDEO WORKSPACE <b>3.1</b></span>
         </div>
       </div>
       <div class="header-actions">
@@ -76,10 +76,12 @@
               step="0.05"
               value="0.35"
           /></label>
-          <label>Ball model<select id="ball-backend">
-            <option value="temporal">VballNet V4</option>
-            <option value="yolo">YOLO comparison</option>
-          </select></label>
+          <label
+            >Ball model<select id="ball-backend">
+              <option value="temporal">VballNet V4</option>
+              <option value="yolo">YOLO comparison</option>
+            </select></label
+          >
           <label
             >Ball threshold <output id="ball-confidence-value">0.50</output
             ><input
@@ -91,7 +93,8 @@
               value="0.5"
           /></label>
           <label class="check-label"
-            ><input id="tiled-ball" type="checkbox" checked />YOLO fallback tiling</label
+            ><input id="tiled-ball" type="checkbox" checked />YOLO fallback
+            tiling</label
           >
           <label
             >Analysis duration (seconds)<input
@@ -173,7 +176,13 @@
                   >
                     <i data-lucide="ruler"></i>Height</button
                   ><button data-tool="label" title="Label ball position" hidden>
-                    <i data-lucide="crosshair"></i>Ball label
+                    <i data-lucide="crosshair"></i>Ball label</button
+                  ><button
+                    data-tool="identity"
+                    title="Correct player identity"
+                    hidden
+                  >
+                    <i data-lucide="user-round-check"></i>Identity
                   </button>
                 </div>
                 <div class="icon-actions">
@@ -272,6 +281,30 @@
                     value="8" /></label
                 ><button id="ball-absent" hidden>
                   <i data-lucide="eye-off"></i>Ball not visible
+                </button>
+              </div>
+              <div id="identity-controls" class="inline-controls" hidden>
+                <label>Player<select id="identity-player"></select></label>
+                <button id="save-identity" class="primary">
+                  <i data-lucide="check"></i>Save identity
+                </button>
+                <label
+                  >Saved corrections<select id="identity-history">
+                    <option value="">None</option>
+                  </select></label
+                >
+                <button
+                  id="delete-identity"
+                  title="Remove this player correction at the current frame"
+                  aria-label="Remove identity correction"
+                >
+                  <i data-lucide="trash-2"></i>
+                </button>
+              </div>
+              <div id="identity-notice" class="inline-controls" hidden>
+                <span id="identity-count">Identity corrections pending</span>
+                <button id="rebuild-identities" class="primary">
+                  <i data-lucide="refresh-cw"></i>Rebuild analysis
                 </button>
               </div>
               <details id="coordinate-fallback" class="coordinate-details">

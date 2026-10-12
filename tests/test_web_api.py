@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 import pytest
+import json
 from fastapi.testclient import TestClient
 from src import web_api as api
 
@@ -79,6 +80,125 @@ def seed_preview(uploaded):
         dict(frame_number=0, track_id=p, court_x_m=p, court_y_m=4) for p in range(1, 8)
     ]
     return state
+
+
+def seed_analysis(uploaded):
+    state = seed_preview(uploaded)
+    state["calibration"] = dict(
+        frame_number=0, corners=[[20, 220], [300, 220], [250, 30], [70, 30]]
+    )
+    state["roster"] = dict(frame_number=0, track_ids=[1, 2, 3, 4, 5, 6])
+    state["results"] = dict(
+        contacts=[], ball=[], analysed_start_frame=0, analysed_end_frame=12
+    )
+    rows = [
+        dict(
+            frame_number=5,
+            track_id=10,
+            court_x_m=4,
+            court_y_m=5,
+            bbox_x1=20,
+            bbox_y1=30,
+            bbox_x2=70,
+            bbox_y2=150,
+        )
+    ]
+    (api.output_dir(state) / "player_candidates.json").write_text(json.dumps(rows))
+    (api.output_dir(state) / "annotated_video.mp4").write_bytes(b"previous-video")
+    return state
+
+
+def test_identity_corrections_validate_conflicts_and_persist(client, uploaded):
+    state = seed_analysis(uploaded)
+    base = f"/api/videos/{uploaded['id']}"
+    anchor = dict(frame_number=5, raw_track_id=10, player_id="P1")
+    assert client.put(base + "/identity", json=anchor).status_code == 200
+    assert state["identity_dirty"]
+    assert client.get(base + "/bundle").status_code == 409
+    assert (
+        client.put(base + "/identity", json=dict(anchor, player_id="P2")).status_code
+        == 409
+    )
+    assert (
+        client.put(base + "/identity", json=dict(anchor, frame_number=10)).status_code
+        == 422
+    )
+    assert (
+        client.delete(base + "/identity?frame_number=5&player_id=P1").status_code == 200
+    )
+    assert state["identity_anchors"] == []
+
+
+def test_identity_rejects_missing_court_coordinates(client, uploaded):
+    state = seed_analysis(uploaded)
+    path = api.output_dir(state) / "player_candidates.json"
+    rows = json.loads(path.read_text())
+    rows[0]["court_x_m"] = None
+    path.write_text(json.dumps(rows))
+    response = client.put(
+        f"/api/videos/{uploaded['id']}/identity",
+        json=dict(frame_number=5, raw_track_id=10, player_id="P1"),
+    )
+    assert response.status_code == 422
+
+
+def test_identity_anchors_cannot_silently_target_fresh_tracker_ids(client, uploaded):
+    state = seed_analysis(uploaded)
+    state["identity_anchors"] = [dict(frame_number=5, raw_track_id=10, player_id="P1")]
+    response = client.post(f"/api/videos/{uploaded['id']}/jobs/analysis", json={})
+    assert response.status_code == 409
+    assert "Rebuild analysis" in response.json()["detail"]
+    assert state["identity_anchors"][0]["raw_track_id"] == 10
+
+
+def test_failed_repair_preserves_completed_exports(client, uploaded, monkeypatch):
+    state = seed_analysis(uploaded)
+
+    def fail(video, destination, *args, **kwargs):
+        (destination / "annotated_video.mp4").write_bytes(b"incomplete")
+        raise RuntimeError("inference failed")
+
+    monkeypatch.setattr(api, "analyse", fail)
+    api.run_job(state, "repair")
+    assert state["job"]["state"] == "error"
+    assert (
+        api.analysis_dir(state) / "annotated_video.mp4"
+    ).read_bytes() == b"previous-video"
+    assert "generation" not in state
+
+
+def test_successful_repair_publishes_one_generation_and_preserves_reviews(
+    client, uploaded, monkeypatch
+):
+    state = seed_analysis(uploaded)
+    reviewed = dict(
+        id="manual-event",
+        player_id="P2",
+        Event="Kill",
+        Reviewed=True,
+        frame_number=5,
+        timestamp_seconds=5 / 30,
+    )
+    state["results"]["contacts"] = [reviewed]
+    state["identity_anchors"] = [dict(frame_number=5, raw_track_id=10, player_id="P1")]
+    state["identity_dirty"] = True
+
+    def complete(video, destination, *args, **kwargs):
+        assert len(kwargs["player_rows"]) == 1
+        assert kwargs["identity_anchors"] == state["identity_anchors"]
+        (destination / "annotated_video.mp4").write_bytes(b"complete")
+        return dict(contacts=[], ball=[], analysed_start_frame=0, analysed_end_frame=12)
+
+    monkeypatch.setattr(api, "analyse", complete)
+    api.run_job(state, "repair")
+    assert state["job"]["state"] == "done", state["job"]
+    assert not state["identity_dirty"]
+    assert state["results"]["contacts"] == [reviewed]
+    assert state["stat_sheet"][1]["Kills"] == 1
+    assert (api.analysis_dir(state) / "annotated_video.mp4").read_bytes() == b"complete"
+    assert (
+        api.output_dir(state) / "annotated_video.mp4"
+    ).read_bytes() == b"previous-video"
 
 
 def test_roster_is_exactly_six_unique_visible_teammates(client, uploaded):

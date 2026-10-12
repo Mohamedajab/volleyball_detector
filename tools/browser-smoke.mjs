@@ -170,6 +170,24 @@ try {
       fullPage: true,
     });
   }
+  if (session) {
+    await page.locator('[data-tool="identity"]').click();
+    await page.locator("#identity-controls").waitFor({ state: "visible" });
+    await page.locator("#frame-image").waitFor({ state: "visible" });
+    assert(await page.locator("#save-identity").isDisabled());
+    for (const width of [1440, 390, 768]) {
+      await page.setViewportSize({ width, height: 1000 });
+      assert(
+        !(await page.evaluate(
+          () => document.documentElement.scrollWidth > innerWidth + 1,
+        )),
+      );
+      await page.screenshot({
+        path: `output/browser-tests/identity-view-${width}.png`,
+        fullPage: true,
+      });
+    }
+  }
   assert.deepEqual(errors, [], "No browser JavaScript errors");
   await writeFile(
     "output/browser-tests/report.json",

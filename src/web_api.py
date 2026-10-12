@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import RLock
+from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import uuid4, UUID
 import json
@@ -34,7 +35,7 @@ from .roster import ROSTER_ORDER
 from .stat_sheet import EVENTS, build_stat_sheet
 from .video_utils import read_video_metadata, extract_frame, is_supported_video
 
-app = FastAPI(title="AI Volleyball Performance Analyzer", version="3.0.0")
+app = FastAPI(title="AI Volleyball Performance Analyzer", version="3.1.0")
 WEB_DIR = PROJECT_ROOT / "web"
 SESSION_ROOT = OUTPUT_DIR / "sessions"
 SESSIONS = {}
@@ -79,6 +80,12 @@ class Review(Input):
     player_id: Literal["P1", "P2", "P3", "P4", "P5", "P6"]
     event: str = Field(max_length=40)
     reviewed: bool
+
+
+class IdentityAnchor(Input):
+    frame_number: int = Field(ge=0)
+    player_id: Literal["P1", "P2", "P3", "P4", "P5", "P6"]
+    raw_track_id: int = Field(ge=1)
 
 
 class Measurement(Input):
@@ -129,6 +136,11 @@ def get_session(session_id):
 
 def output_dir(state):
     return SESSION_ROOT / state["id"]
+
+
+def analysis_dir(state):
+    generation = state.get("generation")
+    return output_dir(state) / generation if generation else output_dir(state)
 
 
 def video_path(state):
@@ -310,7 +322,13 @@ def calibrate(identity: str, data: Calibration):
                     "Net tape must be above the centre line at both sidelines; fit error must be under 5 px.",
                 )
         state["calibration"] = data.model_dump()
-        for key in ("preview", "roster", "results"):
+        for key in (
+            "preview",
+            "roster",
+            "results",
+            "identity_anchors",
+            "identity_dirty",
+        ):
             state.pop(key, None)
         state["job"] = dict(state="idle", progress=0, message="Calibration saved")
         persist(state)
@@ -332,6 +350,7 @@ def run_job(state, kind):
                 state="running", progress=round(amount, 4), message=message
             )
 
+    temporary = None
     try:
         progress(0, "Loading neural models; first use may download weights")
         if kind == "preview":
@@ -346,18 +365,46 @@ def run_job(state, kind):
                 state["preview"] = json_records(pd.DataFrame(rows))
                 state["player_model_source"] = Path(source).name
         else:
+            saved_rows = None
+            reviewed = []
+            if kind == "repair":
+                saved_rows = read_player_candidates(state)
+                reviewed = [
+                    dict(c) for c in state["results"]["contacts"] if c.get("Reviewed")
+                ]
+            temporary = TemporaryDirectory(prefix="analysis-", dir=output_dir(state))
+            destination = Path(temporary.name)
             result = analyse(
                 video_path(state),
-                output_dir(state),
+                destination,
                 state["calibration"],
                 state["settings"],
                 state["roster"],
                 state["metadata"],
                 progress,
+                player_rows=saved_rows,
+                identity_anchors=state.get("identity_anchors", []),
             )
             with LOCK:
-                state["results"] = result
-                write_reviews(state)
+                progress(0.99, "Publishing completed analysis")
+                if reviewed:
+                    result["contacts"] = preserve_reviewed_contacts(
+                        result["contacts"], reviewed
+                    )
+                # Publish through one persisted generation pointer. Failed or
+                # cancelled jobs cannot mix new CSVs with the previous video.
+                generation = "analysis-" + str(uuid4())
+                destination.rename(output_dir(state) / generation)
+                updated = dict(
+                    state, generation=generation, results=result, identity_dirty=False
+                )
+                write_reviews(updated)
+                updated["job"] = dict(
+                    state="done", progress=1, message=kind + " complete", kind=kind
+                )
+                persist(updated)
+                state.clear()
+                state.update(updated)
         with LOCK:
             state["job"] = dict(
                 state="done", progress=1, message=kind + " complete", kind=kind
@@ -373,6 +420,26 @@ def run_job(state, kind):
                 kind=kind,
             )
             persist(state)
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
+
+
+def preserve_reviewed_contacts(generated, reviewed):
+    kept = [dict(contact) for contact in reviewed]
+    for contact in kept:
+        if contact["id"].startswith("contact-"):
+            contact["id"] = "reviewed-" + contact["id"]
+    generated = [
+        c
+        for c in generated
+        if not any(
+            c["player_id"] == r["player_id"]
+            and abs(c["frame_number"] - r["frame_number"]) <= 2
+            for r in kept
+        )
+    ]
+    return sorted(generated + kept, key=lambda c: c["timestamp_seconds"])
 
 
 @app.post("/api/videos/{identity}/jobs/{kind}", status_code=202)
@@ -384,6 +451,12 @@ def start_job(identity: str, kind: Literal["preview", "analysis"], settings: Set
             raise HTTPException(409, "Save court calibration first.")
         if kind == "analysis" and "roster" not in state:
             raise HTTPException(409, "Lock the six-player roster first.")
+        if kind == "analysis" and state.get("identity_anchors"):
+            raise HTTPException(
+                409,
+                "Saved identity corrections refer to existing detections. Use Rebuild analysis. "
+                "For a different processing interval or fresh detections, rerun preview and lock the roster again.",
+            )
         if kind == "analysis" and any(
             settings.model_dump()[key] != state["settings"][key]
             for key in ("player_model", "confidence", "tracker")
@@ -394,10 +467,14 @@ def start_job(identity: str, kind: Literal["preview", "analysis"], settings: Set
             )
         state["settings"] = settings.model_dump()
         if kind == "preview":
-            for key in ("preview", "roster", "results"):
+            for key in (
+                "preview",
+                "roster",
+                "results",
+                "identity_anchors",
+                "identity_dirty",
+            ):
                 state.pop(key, None)
-        else:
-            state.pop("results", None)
         state["job"] = dict(
             state="queued", progress=0, message="Waiting for analysis worker", kind=kind
         )
@@ -450,6 +527,8 @@ def roster(identity: str, data: Roster):
             raise HTTPException(422, "Jersey labels must be at most 12 characters.")
         state["roster"] = data.model_dump()
         state.pop("results", None)
+        state.pop("identity_anchors", None)
+        state.pop("identity_dirty", None)
         persist(state)
         return state["roster"]
 
@@ -466,6 +545,125 @@ def results(identity: str):
     }
 
 
+def read_player_candidates(state):
+    path = analysis_dir(state) / "player_candidates.json"
+    if "results" not in state or not path.is_file():
+        raise HTTPException(409, "Run analysis once to enable identity corrections.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/videos/{identity}/candidates")
+def candidates(identity: str, number: int):
+    state = get_session(identity)
+    check_frame(state, number)
+    rows = [r for r in read_player_candidates(state) if r["frame_number"] == number]
+    fields = (
+        "frame_number",
+        "track_id",
+        "bbox_x1",
+        "bbox_y1",
+        "bbox_x2",
+        "bbox_y2",
+        "court_x_m",
+        "court_y_m",
+    )
+    return json_records(pd.DataFrame([{k: r.get(k) for k in fields} for r in rows]))
+
+
+@app.put("/api/videos/{identity}/identity")
+def save_identity(identity: str, data: IdentityAnchor):
+    state = get_session(identity)
+    with LOCK:
+        idle(state)
+        check_frame(state, data.frame_number)
+        rows = read_player_candidates(state)
+        if (
+            not state["results"]["analysed_start_frame"]
+            <= data.frame_number
+            < state["results"]["analysed_end_frame"]
+        ):
+            raise HTTPException(422, "Choose a frame inside the analysed interval.")
+        match = next(
+            (
+                r
+                for r in rows
+                if r["frame_number"] == data.frame_number
+                and r["track_id"] == data.raw_track_id
+            ),
+            None,
+        )
+        if (
+            match is None
+            or any(
+                match.get(k) is None or not np.isfinite(match[k])
+                for k in ("court_x_m", "court_y_m")
+            )
+            or not (-2 <= match["court_x_m"] <= 11 and -3 <= match["court_y_m"] <= 18)
+        ):
+            raise HTTPException(422, "Select a detected court player on this frame.")
+        anchors = state.get("identity_anchors", [])
+        if any(
+            a["frame_number"] == data.frame_number
+            and a["raw_track_id"] == data.raw_track_id
+            and a["player_id"] != data.player_id
+            for a in anchors
+        ):
+            raise HTTPException(
+                409,
+                "This detection is already assigned to another player at this frame.",
+            )
+        anchors = [
+            a
+            for a in anchors
+            if (a["frame_number"], a["player_id"])
+            != (data.frame_number, data.player_id)
+        ]
+        state["identity_anchors"] = sorted(
+            anchors + [data.model_dump()],
+            key=lambda a: (a["frame_number"], a["player_id"]),
+        )
+        state["identity_dirty"] = True
+        persist(state)
+        return state["identity_anchors"]
+
+
+@app.delete("/api/videos/{identity}/identity")
+def delete_identity(
+    identity: str,
+    frame_number: int,
+    player_id: Literal["P1", "P2", "P3", "P4", "P5", "P6"],
+):
+    state = get_session(identity)
+    with LOCK:
+        idle(state)
+        check_frame(state, frame_number)
+        state["identity_anchors"] = [
+            a
+            for a in state.get("identity_anchors", [])
+            if (a["frame_number"], a["player_id"]) != (frame_number, player_id)
+        ]
+        state["identity_dirty"] = True
+        persist(state)
+        return state["identity_anchors"]
+
+
+@app.post("/api/videos/{identity}/identity/rebuild", status_code=202)
+def rebuild_identity(identity: str):
+    state = get_session(identity)
+    with LOCK:
+        idle(state)
+        read_player_candidates(state)
+        state["job"] = dict(
+            state="queued",
+            progress=0,
+            message="Rebuilding corrected identities",
+            kind="repair",
+        )
+        persist(state)
+        WORKER.submit(run_job, state, "repair")
+        return dict(state["job"])
+
+
 def write_reviews(state):
     contacts = state["results"]["contacts"]
     events = [
@@ -478,8 +676,10 @@ def write_reviews(state):
     ]
     table = build_stat_sheet(events, ROSTER_ORDER)
     state["stat_sheet"] = json_records(table)
-    table.to_csv(output_dir(state) / "reviewed_stat_sheet.csv", index=False)
-    pd.DataFrame(contacts).to_csv(output_dir(state) / "ball_contacts.csv", index=False)
+    table.to_csv(analysis_dir(state) / "reviewed_stat_sheet.csv", index=False)
+    pd.DataFrame(contacts).to_csv(
+        analysis_dir(state) / "ball_contacts.csv", index=False
+    )
 
 
 @app.put("/api/videos/{identity}/review")
@@ -622,25 +822,32 @@ FILES = {
 @app.get("/api/videos/{identity}/files/{name}")
 def download(identity: str, name: str):
     state = get_session(identity)
-    if name not in FILES or not (output_dir(state) / name).is_file():
+    folder = output_dir(state) if name == "ball_labels.csv" else analysis_dir(state)
+    if name not in FILES or not (folder / name).is_file():
         raise HTTPException(404, "Output file not available.")
     if name != "ball_labels.csv" and "results" not in state:
         raise HTTPException(
             409, "Outputs no longer match the inputs. Generate analysis again."
         )
-    return FileResponse(output_dir(state) / name, filename=name)
+    return FileResponse(folder / name, filename=name)
 
 
 @app.get("/api/videos/{identity}/bundle")
 def bundle(identity: str):
     state = get_session(identity)
     idle(state)
+    if state.get("identity_dirty"):
+        raise HTTPException(
+            409, "Rebuild the saved identity corrections before exporting."
+        )
     if "results" not in state:
         raise HTTPException(409, "Generate analysis first.")
-    path = output_dir(state) / "analysis.zip"
+    path = analysis_dir(state) / "analysis.zip"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(FILES):
-            source = output_dir(state) / name
+            source = (
+                output_dir(state) if name == "ball_labels.csv" else analysis_dir(state)
+            ) / name
             if source.is_file():
                 archive.write(source, name)
     return FileResponse(path, filename="volleyball_analysis.zip")

@@ -9,7 +9,7 @@ ROSTER_ORDER = [f"P{i}" for i in range(1, 7)]
 
 
 def assign_near_side_roster_slots(
-    df: pd.DataFrame, seed_ids=None, seed_frame: int = 0
+    df: pd.DataFrame, seed_ids=None, seed_frame: int = 0, identity_anchors=None
 ) -> pd.DataFrame:
     """Lock the roster once, with gated global assignment for short gaps.
 
@@ -48,7 +48,31 @@ def assign_near_side_roster_slots(
     if not 1 <= len(seed_ids) <= 6:
         raise ValueError("Select between one and six near-side players.")
     states = {}
-    for _, group in groups:
+    owners = {raw: slot for slot, raw in enumerate(seed_ids)}
+    anchors = {}
+    for anchor in identity_anchors or []:
+        number, raw = int(anchor["frame_number"]), int(anchor["raw_track_id"])
+        slot = ROSTER_ORDER.index(anchor["player_id"])
+        if slot >= len(seed_ids) or number < seed_frame:
+            raise ValueError(
+                "Identity correction is outside the locked roster or interval."
+            )
+        frame_anchors = anchors.setdefault(number, {})
+        if raw in frame_anchors.values() or slot in frame_anchors:
+            raise ValueError(
+                "Identity corrections must be unique per player and detection."
+            )
+        if not ((valid.frame_number == number) & (valid.raw_track_id == raw)).any():
+            raise ValueError(
+                "An identity correction has no matching observed detection."
+            )
+        frame_anchors[slot] = raw
+    for frame_number, group in groups:
+        forced = anchors.get(frame_number, {})
+        for slot, raw in forced.items():
+            owners = {key: owner for key, owner in owners.items() if owner != slot}
+            owners[raw] = slot
+            seed_ids[slot] = raw
         rows = list(group.itertuples())
         costs = np.full((len(seed_ids), len(rows) + len(seed_ids)), 100.0)
         for slot, seed in enumerate(seed_ids):
@@ -56,7 +80,11 @@ def assign_near_side_roster_slots(
             for j, row in enumerate(rows):
                 point = np.array([row.court_x_m, row.court_y_m], dtype=float)
                 raw = int(row.raw_track_id)
-                if raw in seed_ids and raw != seed:
+                if slot in forced:
+                    if raw == forced[slot]:
+                        costs[slot, j] = -100.0
+                    continue
+                if raw in owners and owners[raw] != slot:
                     continue
                 if state is None:
                     if raw == seed and row.court_y_m <= 9.0:
@@ -161,7 +189,7 @@ def assign_near_side_roster_slots(
                 continue
             row = rows[j]
             point = np.array([row.court_x_m, row.court_y_m], dtype=float)
-            previous = states.get(slot)
+            previous = None if slot in forced else states.get(slot)
             velocity = np.zeros(2)
             image = (
                 np.array([row.bbox_center_x, row.bbox_center_y])
@@ -196,12 +224,18 @@ def assign_near_side_roster_slots(
                 anchor_appearance=previous.get("anchor_appearance")
                 if previous
                 else getattr(row, "appearance_hist", None),
+                manually_seeded=slot in forced
+                or bool(previous and previous.get("manually_seeded")),
             )
             out.at[row.Index, "team_player"] = True
             out.at[row.Index, "team_side"] = "near_side_backview"
             out.at[row.Index, "roster_id"] = ROSTER_ORDER[slot]
             out.at[row.Index, "identity_method"] = (
-                "raw_id"
+                "manual_anchor"
+                if slot in forced
+                else "manual_seeded_association"
+                if states[slot]["manually_seeded"]
+                else "raw_id"
                 if int(row.raw_track_id) == seed_ids[slot]
                 else "short_gap_reassociation_review_required"
             )
@@ -299,8 +333,8 @@ def roster_ids_from_dataframe(df):
     ]
 
 
-def team_records(df, seed_ids=None, seed_frame=0):
-    result = assign_near_side_roster_slots(df, seed_ids, seed_frame)
+def team_records(df, seed_ids=None, seed_frame=0, identity_anchors=None):
+    result = assign_near_side_roster_slots(df, seed_ids, seed_frame, identity_anchors)
     result = result[result.team_player].copy()
     result["track_id"] = result.roster_id.str[1:].astype(int)
     return result

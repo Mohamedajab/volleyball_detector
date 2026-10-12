@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 from src.roster import team_records
 
 
@@ -94,3 +95,36 @@ def test_airborne_selected_player_survives_floor_projection_past_net():
 def test_same_raw_id_cannot_teleport_across_image():
     rows = [image_row(0, 10, 200), image_row(1, 10, 700)]
     assert len(team_records(pd.DataFrame(rows), [10])) == 1
+
+
+def test_manual_identity_anchor_recovers_a_long_gap():
+    rows = [row(0, 10, 3)] + [row(f, 90, 5) for f in range(120, 130)]
+    anchors = [dict(frame_number=120, player_id="P1", raw_track_id=90)]
+    result = team_records(pd.DataFrame(rows), [10], identity_anchors=anchors)
+    assert len(result) == 11
+    assert result[result.frame_number.eq(120)].identity_method.item() == "manual_anchor"
+    assert result.track_id.eq(1).all()
+
+
+def test_manual_swap_preserves_exclusive_roster_ownership():
+    rows = [row(f, raw, x) for f in range(8) for raw, x in [(10, 3), (20, 4)]]
+    anchors = [
+        dict(frame_number=3, player_id="P1", raw_track_id=20),
+        dict(frame_number=3, player_id="P2", raw_track_id=10),
+    ]
+    result = team_records(pd.DataFrame(rows), [10, 20], identity_anchors=anchors)
+    assert (
+        result[result.frame_number.ge(3) & result.raw_track_id.eq(20)]
+        .roster_id.eq("P1")
+        .all()
+    )
+    assert result.groupby(["frame_number", "roster_id"]).size().max() == 1
+
+
+def test_invalid_identity_anchor_fails_instead_of_silently_disappearing():
+    with pytest.raises(ValueError, match="no matching"):
+        team_records(
+            pd.DataFrame([row(0, 10, 3)]),
+            [10],
+            identity_anchors=[dict(frame_number=5, player_id="P1", raw_track_id=90)],
+        )

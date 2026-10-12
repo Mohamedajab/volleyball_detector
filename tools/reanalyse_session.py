@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.pipeline import analyse
-from src.web_api import get_session, output_dir, persist, video_path, write_reviews
+from src.web_api import get_session, analysis_dir, persist, video_path, write_reviews
 
 
 def main():
@@ -24,7 +24,12 @@ def main():
     )
     args = parser.parse_args()
     state = get_session(args.session)
-    output = output_dir(state)
+    if args.fresh_players and state.get("identity_anchors"):
+        raise ValueError(
+            "Saved identity anchors refer to captured detections. Replay without "
+            "--fresh-players or start a new preview/roster in the website."
+        )
+    output = analysis_dir(state)
     manifest = json.loads((output / "analysis_manifest.json").read_text())
     for name in ("calibration", "settings", "roster"):
         if manifest[name] != state[name]:
@@ -43,8 +48,10 @@ def main():
         state["metadata"],
         lambda p, m: print(f"{p:.0%} {m}", flush=True),
         player_rows=rows,
+        identity_anchors=state.get("identity_anchors", []),
     )
     write_reviews(state)
+    state["identity_dirty"] = False
     state["job"] = dict(
         state="done", progress=1, message="Analysis replay complete", kind="analysis"
     )

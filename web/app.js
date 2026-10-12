@@ -15,6 +15,8 @@ const state = {
   tab: "contacts",
   measurement: [],
   ballPoint: null,
+  identityCandidates: [],
+  identitySelection: null,
   events: [],
   poll: null,
 };
@@ -134,6 +136,9 @@ function progress(job) {
     "lock-roster",
     "run-analysis",
     "new-video",
+    "save-identity",
+    "delete-identity",
+    "rebuild-identities",
   ])
     $(`#${id}`).disabled = busy;
   $$(".settings input,.settings select").forEach((el) => (el.disabled = busy));
@@ -165,7 +170,10 @@ async function pollJob() {
       ) ?? frames[0];
     if (best != null) await loadFrame(best);
   }
-  if (state.session.job.kind === "analysis" && state.session.has_results) {
+  if (
+    ["analysis", "repair"].includes(state.session.job.kind) &&
+    state.session.has_results
+  ) {
     state.results = await api(url("/results"));
     prepareResults();
     await showView("analysis");
@@ -292,7 +300,7 @@ async function showView(view) {
     (b) => (b.hidden = view !== "setup"),
   );
   $$(
-    '[data-tool="measure"],[data-tool="label"],[data-tool="playback"]',
+    '[data-tool="measure"],[data-tool="label"],[data-tool="playback"],[data-tool="identity"]',
   ).forEach((b) => (b.hidden = view !== "analysis"));
   $("#tools").hidden = view === "roster";
   $("#refresh-preview").hidden = view !== "roster" || !state.preview.length;
@@ -357,12 +365,50 @@ async function loadFrame(number) {
   });
   if (request !== frameRequest) return;
   $("#frame-image").src = image.src;
+  state.identityCandidates = [];
+  state.identitySelection = null;
+  if (state.tool === "identity") {
+    const candidates = await api(url(`/candidates?number=${number}`));
+    if (request !== frameRequest) return;
+    state.identityCandidates = candidates.filter(
+      (r) =>
+        r.court_x_m != null &&
+        r.court_x_m >= -2 &&
+        r.court_x_m <= 11 &&
+        r.court_y_m >= -3 &&
+        r.court_y_m <= 18,
+    );
+  }
   state.measurement = [];
   state.ballPoint = null;
   renderRoster();
   draw();
 }
 function updateTools() {
+  const busy = ["running", "queued"].includes(state.session?.job?.state);
+  $("#identity-controls").hidden = state.tool !== "identity";
+  $("#identity-notice").hidden =
+    state.view !== "analysis" || !state.session?.identity_dirty;
+  const anchors = state.session?.identity_anchors ?? [];
+  $("#identity-count").textContent =
+    `Identity changes pending (${anchors.length} anchors). Results show the previous analysis.`;
+  $("#save-identity").disabled = busy || state.identitySelection == null;
+  $("#delete-identity").disabled =
+    busy ||
+    !anchors.some(
+      (a) =>
+        a.frame_number === state.frame &&
+        a.player_id === $("#identity-player").value,
+    );
+  $("#rebuild-identities").disabled = busy;
+  $("#identity-history").innerHTML =
+    '<option value="">Choose correction</option>' +
+    anchors
+      .map(
+        (a) =>
+          `<option value="${a.frame_number}/${a.player_id}">${a.player_id} / frame ${a.frame_number}</option>`,
+      )
+      .join("");
   $$("[data-tool]").forEach((b) =>
     b.classList.toggle("active", b.dataset.tool === state.tool),
   );
@@ -402,7 +448,11 @@ function updateTools() {
                 : "Contact points selected"
             : state.tool === "label"
               ? "Ball centre"
-              : "Annotated video";
+              : state.tool === "identity"
+                ? state.identitySelection == null
+                  ? "Player identity"
+                  : `${$("#identity-player").value} / detection ${state.identitySelection}`
+                : "Annotated video";
   $$("#corner-list li").forEach((li, i) =>
     li.classList.toggle("marked", i < state.corners.length),
   );
@@ -433,7 +483,7 @@ function marker(point, label, color) {
 function draw() {
   context.clearRect(0, 0, canvas.width, canvas.height);
   const scale = canvas.width / 1100;
-  if (state.view === "analysis" && state.results) {
+  if (state.view === "analysis" && state.results && state.tool !== "identity") {
     const row = state.trackingFrames
       ?.get(state.frame)
       ?.find((r) => r.track_id === Number($("#selected-player").value));
@@ -478,6 +528,33 @@ function draw() {
         slot >= 0 ? `P${slot + 1}` : `ID ${r.track_id}`,
         context.strokeStyle,
       );
+    }
+  }
+  if (state.tool === "identity") {
+    for (const r of state.identityCandidates) {
+      const selected = r.track_id === state.identitySelection;
+      const saved = (state.session.identity_anchors ?? []).find(
+        (a) => a.frame_number === state.frame && a.raw_track_id === r.track_id,
+      );
+      context.strokeStyle = selected
+        ? "#f0b92d"
+        : saved
+          ? "#54efa7"
+          : "#70ccec";
+      context.lineWidth = (selected ? 4 : 2) * scale;
+      context.strokeRect(
+        r.bbox_x1,
+        r.bbox_y1,
+        r.bbox_x2 - r.bbox_x1,
+        r.bbox_y2 - r.bbox_y1,
+      );
+      if (selected || saved) {
+        marker(
+          [r.bbox_x1, r.bbox_y1],
+          selected ? $("#identity-player").value : saved.player_id,
+          context.strokeStyle,
+        );
+      }
     }
   }
   state.measurement.forEach((p, i) =>
@@ -609,11 +686,16 @@ function prepareResults() {
       state.trackingFrames.set(row.frame_number, []);
     state.trackingFrames.get(row.frame_number).push(row);
   }
-  state.ballFrames = new Map(r.ball.map((b) => [b.frame_number, {
-    ...b,
-    court_x_m: b.world_x_m ?? b.court_x_m,
-    court_y_m: b.world_y_m ?? b.court_y_m,
-  }]));
+  state.ballFrames = new Map(
+    r.ball.map((b) => [
+      b.frame_number,
+      {
+        ...b,
+        court_x_m: b.world_x_m ?? b.court_x_m,
+        court_y_m: b.world_y_m ?? b.court_y_m,
+      },
+    ]),
+  );
   $("#bundle").href = url("/bundle");
   $("#bundle").hidden = false;
   const distance = r.players.reduce((sum, p) => sum + (p.distance_m || 0), 0),
@@ -629,6 +711,10 @@ function prepareResults() {
       .join("") +
     r.warnings.map((w) => `<p class="quality-note">${esc(w)}</p>`).join("") +
     `<p class="quality-note">Ball benchmark: ${r.evaluation.reviewed_frames} reviewed frames. Precision ${r.evaluation.precision == null ? "N/A" : fmt(r.evaluation.precision * 100, 0) + "%"}, recall ${r.evaluation.recall == null ? "N/A" : fmt(r.evaluation.recall * 100, 0) + "%"} at ${r.evaluation.tolerance_px}px. This is not a representative test set.</p>`;
+  const lowCoverage = r.players.filter((p) => p.coverage_pct < 80);
+  $("#quality summary").textContent = lowCoverage.length
+    ? `Low coverage: ${lowCoverage.map((p) => p.roster_id).join(", ")}`
+    : "Evidence & coverage";
   renderTable();
   icons();
 }
@@ -807,7 +893,22 @@ canvas.onclick = safe((e) => {
   else if (state.tool === "measure" && state.measurement.length < 2)
     state.measurement.push(p);
   else if (state.tool === "label") state.ballPoint = p;
-  else if (state.tool === "roster" && !state.session.roster) {
+  else if (state.tool === "identity") {
+    const hit = state.identityCandidates
+      .filter(
+        (r) =>
+          p[0] >= r.bbox_x1 &&
+          p[0] <= r.bbox_x2 &&
+          p[1] >= r.bbox_y1 &&
+          p[1] <= r.bbox_y2,
+      )
+      .sort(
+        (a, b) =>
+          (a.bbox_x2 - a.bbox_x1) * (a.bbox_y2 - a.bbox_y1) -
+          (b.bbox_x2 - b.bbox_x1) * (b.bbox_y2 - b.bbox_y1),
+      )[0];
+    state.identitySelection = hit?.track_id ?? null;
+  } else if (state.tool === "roster" && !state.session.roster) {
     const hit = frameRows()
       .filter(
         (r) =>
@@ -1021,6 +1122,38 @@ video.addEventListener("timeupdate", () => {
   draw();
 });
 $("#selected-player").onchange = () => draw();
+$("#identity-player").onchange = () => draw();
+$("#save-identity").onclick = safe(async () => {
+  if (state.identitySelection == null) return;
+  state.session.identity_anchors = await api(url("/identity"), "PUT", {
+    frame_number: state.frame,
+    player_id: $("#identity-player").value,
+    raw_track_id: state.identitySelection,
+  });
+  state.session.identity_dirty = true;
+  draw();
+});
+$("#delete-identity").onclick = safe(async () => {
+  state.session.identity_anchors = await api(
+    url(
+      `/identity?frame_number=${state.frame}&player_id=${$("#identity-player").value}`,
+    ),
+    "DELETE",
+  );
+  state.session.identity_dirty = true;
+  draw();
+});
+$("#identity-history").onchange = safe(async (e) => {
+  if (!e.target.value) return;
+  const [frame, player] = e.target.value.split("/");
+  $("#identity-player").value = player;
+  await loadFrame(Number(frame));
+});
+$("#rebuild-identities").onclick = safe(async () => {
+  video.pause();
+  await api(url("/identity/rebuild"), "POST");
+  await pollJob();
+});
 video.addEventListener("error", () =>
   error(
     "Annotated video could not be played. Download it or check the encoder output.",
@@ -1038,6 +1171,7 @@ async function init() {
   ).join("");
   $("#event-player").innerHTML = options;
   $("#measurement-player").innerHTML = options;
+  $("#identity-player").innerHTML = options;
   $("#event-type").innerHTML = state.events
     .map((e) => `<option>${esc(e)}</option>`)
     .join("");

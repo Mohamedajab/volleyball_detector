@@ -107,6 +107,7 @@ def analyse(
     progress,
     *,
     player_rows=None,
+    identity_anchors=None,
 ):
     h, inverse = compute_homography(calibration["corners"])
     model, player_source = load_detection_model(settings["player_model"])
@@ -132,7 +133,9 @@ def analyse(
     )
     df = records_to_dataframe(rows, selected_track_id=1)
     (output / "player_candidates.json").write_text(json.dumps(rows), encoding="utf-8")
-    team = team_records(df, roster["track_ids"], roster["frame_number"])
+    team = team_records(
+        df, roster["track_ids"], roster["frame_number"], identity_anchors
+    )
     if team.empty:
         raise ValueError(
             "The locked roster was not recovered. Rerun the preview with the same settings and select visible players."
@@ -329,7 +332,7 @@ def analyse(
             )
         if row.coverage_pct < 80:
             warnings.append(
-                f"{row.roster_id}: only {row.coverage_pct}% coverage. Identity gaps are left missing, not assigned to strangers."
+                f"{row.roster_id}: only {row.coverage_pct}% coverage. Unobserved intervals are excluded; visible assignments still require review."
             )
     (output / "analysis_manifest.json").write_text(
         json.dumps(
@@ -337,6 +340,7 @@ def analyse(
                 calibration=calibration,
                 settings=settings,
                 roster=roster,
+                identity_anchors=identity_anchors or [],
                 pixel_to_court=h.tolist(),
                 court_to_pixel=inverse.tolist(),
                 warnings=warnings,
