@@ -10,8 +10,17 @@ Only load weights from sources you trust. PyTorch weight files can contain execu
 | `yolov8n.pt` | Smaller player detector for slower computers |
 | `yolov8n-pose.pt` | Local pose weights; otherwise the loader attempts official YOLO26 Nano Pose |
 | `vballnet.onnx` | Optional three-frame volleyball heatmap model; takes priority over YOLO ball inference when present |
+| `vballnet_v4.onnx` | Bundled default: volleyball-trained nine-frame grayscale heatmaps plus radius planes, under 1 MB |
 
-The original project's tracked `best.pt` and pose file are retained. Newly downloaded/trained `.pt` and `.onnx` files are ignored by Git. Model age or size does not establish accuracy on a new volleyball clip.
+The original project's tracked `best.pt` and pose file are retained. The small V4 ONNX model is explicitly included so the default ball workflow actually works after cloning. Other newly downloaded/trained `.pt` and `.onnx` files are ignored. Model age or size does not establish accuracy on a new volleyball clip.
+
+## Bundled Volleyball Model
+
+Author: Alexander Sigatchov. Source: [Fast Volleyball Tracking Inference](https://github.com/asigatchov/fast-volleyball-tracking-inference), revision `3aad1b98b5b744afb0100418e95892a5b0c23865`, original file `VballNetV4c_seq9_grayscale_20260908_213829.onnx`. SHA-256: `8eea11cc5c881fa008ec55b0f5732ab79f2e0e1833d7f586e680f3aaa98e4b8c`.
+
+See `vballnet_v4.provenance.json` and the retained MIT license in `VBALLNET_LICENSE.txt`. Input `[B,9,288,512]` is grayscale float32 divided by 255; output `[B,18,288,512]` contains nine heatmaps followed by nine radius maps. Runtime uses CPU ONNX with four inference threads. Radius is regressed as a fraction of source-frame width, not interpreted as a heatmap-box diameter.
+
+This project did not train this network. Exploratory tests and domain-transfer limitations are recorded in [../docs/VALIDATION.md](../docs/VALIDATION.md). The upstream author's performance table is not our benchmark.
 
 ## Optional Temporal Ball Backend
 

@@ -6,7 +6,7 @@ A local-first volleyball analysis website by **Mohamed Ajab**.
 
 Upload a back-view volleyball clip, calibrate the court, lock the camera-side six-player team, and review movement and ball-contact candidates in a browser. The former Streamlit entrypoint has been replaced by a FastAPI website with a standalone HTML/CSS/JavaScript frontend.
 
-Inspired by platforms such as Balltime, this is an academic/portfolio implementation, not a copy of their proprietary software or a validated professional measurement system. **No claim of perfect or benchmarked volleyball accuracy is made.**
+Inspired by platforms such as Balltime, this is an academic/portfolio implementation, not a copy of their proprietary software or a validated professional measurement system. **Small exploratory tests are documented; perfect accuracy and Balltime parity are not claimed.**
 
 ## Key Features
 
@@ -16,10 +16,13 @@ Inspired by platforms such as Balltime, this is an academic/portfolio implementa
 - Exactly six manually confirmed near-side teammates, exposed as P1-P6 rather than an ever-growing roster.
 - Manual jersey labels and highlighted-player selection. Jersey numbers are not automatically recognized.
 - Gap-aware median-smoothed positions, estimated distance/speed, tracked time and visible-frame coverage.
-- Overlapping SAHI tiles for small-ball detection, followed by temporal association; no brightness fallback masquerading as neural detections.
-- Optional three-frame VballNet-compatible ONNX ball heatmaps.
+- Bundled, genuinely pretrained volleyball-specific VballNet V4 neural network: nine grayscale frames, nine ball heatmaps and radius maps. CPU ONNX inference works without separately hunting for ball weights.
+- Optional YOLO/SAHI baseline for comparison, temporal teleport rejection, and the legacy three-RGB-frame ONNX adapter.
+- Adaptive player appearance, weak-detection association, original-ID recovery and two-sided observed-tracklet recovery. Ambiguous identities still need review.
+- Frame-specific identity corrections with exclusive P1-P6 assignments, saved correction history, and a rebuild of video/metrics/CSVs that preserves reviewed stat events.
 - Confidence-filtered pose wrists near detected balls, conservative contact candidates, and optional net-tape height calibration.
 - Manual ball/ground-point contact-height measurements, explicit reviewed stat events, and editable contact review.
+- Conditional gravity-constrained 3D flight fits with observability, residual and image-noise gates. Short/ambiguous trajectories abstain; contact-height disagreements are rejected.
 - Kills, attack errors/attempts, hitting percentage, serves, aces, service errors, assists, digs and blocks counted **only from reviewed events**.
 - H.264 video with browser seeking, tracking/contact/stat CSVs, court PNG and a ZIP export.
 - Human ball labels, per-session precision/recall at a 12-pixel tolerance, and a video-separated training-dataset exporter.
@@ -35,14 +38,15 @@ Inspired by platforms such as Balltime, this is an academic/portfolio implementa
 7. Select a preview frame, click exactly six near-side player boxes, optionally enter jersey labels, and lock the roster.
 8. Choose a highlighted player and analysis duration. A duration of 0 processes the remaining video from the calibration frame.
 9. Generate analysis. Scrub the annotated video and inspect the court map, movement table and coverage.
-10. Review contact candidates, correct their player/event, and check Reviewed. Add missed stat events manually. Height mode needs both net endpoints; mark the ball centre and its assumed vertical ground point.
-11. Export the results. Ball-label mode supports visible ball centres and explicitly reviewed invisible frames.
+10. When an identity switches, choose the person-check icon, select P1-P6, click that player's detected box and save the identity. Repeat at later failures as necessary, then rebuild analysis. Saved corrections can be revisited or removed. Missing detections cannot be restored by this tool.
+11. Review contact candidates, correct their player/event, and check Reviewed. Add missed stat events manually. Height mode needs both net endpoints; mark the ball centre and its assumed vertical ground point.
+12. Export the results. Ball-label mode supports visible ball centres and explicitly reviewed invisible frames.
 
 Changing the player model, detection threshold or tracker requires another preview and roster lock. Calibration changes invalidate older analysis. Other settings and the highlighted player may be changed before analysis.
 
 ## Tech Stack
 
-Python, FastAPI, Uvicorn, OpenCV, Ultralytics, PyTorch, SAHI, SciPy, NumPy, Pandas, Matplotlib and bundled FFmpeg. The browser uses standard JavaScript, Canvas and locally packaged Lucide icons. ONNX Runtime is optional.
+Python, FastAPI, Uvicorn, OpenCV, Ultralytics, PyTorch, ONNX Runtime, SAHI, SciPy, NumPy, Pandas, Matplotlib and bundled FFmpeg. The browser uses standard JavaScript, Canvas and locally packaged Lucide icons.
 
 **Node.js is not required to run the website.** It is only needed for frontend development tools and browser tests. There is no CDN dependency and no Streamlit dependency.
 
@@ -65,6 +69,8 @@ src/
   roster.py                  Six-person identity gates
   precision.py               SAHI inference, smoothing, ball evaluation
   temporal_ball.py           Optional three-frame ONNX adapter
+  sequence_ball.py           Bundled nine-frame volleyball neural model
+  flight_3d.py               Conditional gravity-constrained reconstruction
   calibration.py             Homography and court-line projection
   camera_3d.py               Vertical calibration and height fitting
   pose_enrichment.py         Targeted wrist inference
@@ -80,7 +86,7 @@ uploads/<session UUID>/      Input videos, excluded from Git
 output/sessions/<UUID>/      Independent analysis outputs, excluded from Git
 ```
 
-One worker processes inference jobs in sequence, avoiding shared mutable model/tracker state between videos. Sessions persist locally; refresh or reopen the same `?video=UUID` URL to resume. Server restarts mark interrupted jobs for retry.
+One worker processes inference jobs in sequence, avoiding shared mutable model/tracker state between videos. Sessions persist locally; refresh or reopen the same `?video=UUID` URL to resume. Server restarts mark interrupted jobs for retry. New analysis/rebuild files are published through one generation pointer only after completion; failures preserve the last completed video and CSVs. Pending identity edits display the previous analysis until rebuilt.
 
 ## How It Works
 
@@ -98,21 +104,27 @@ The bottom centre of each player box is mapped to court metres. Inverse homograp
 
 ### Player Detection And Tracking
 
-YOLO26 Small is the default; local player weights and YOLOv8 Nano are available. BoT-SORT uses appearance assistance and motion; ByteTrack is a fallback. Short-gap recovery also checks the confirmed player's torso-colour histogram. Raw IDs can still fragment or swap. The confirmed roster never grows beyond six, never borrows another locked player's original raw ID, and leaves long/ambiguous gaps missing. Reassociated IDs are flagged for review. Coverage reports visibility, **not identity accuracy**.
+YOLO26 Small is the default; local player weights and YOLOv8 Nano are available. BoT-SORT uses appearance assistance and motion; ByteTrack is a fallback. Weak detections reach the tracker's second association stage instead of being discarded before tracking. Persistent callbacks are enabled from the first frame, with state cleared once per job.
+
+Torso appearance adapts while retaining the original uniform descriptor as a reference against drift. Global Hungarian matching combines image-centre motion, appearance and a small raw-ID continuity bonus. Short image extrapolation limits errors after partial occlusion; airborne feet do not immediately break an otherwise continuous identity. Replacement fragments normally require near-court position, with a short image-continuity exception for jumps. Offline tracklets use at least three agreeing identity anchors to recover existing observations before/after a gap; no synthetic missing boxes are counted. Matching original IDs can recover long gaps with appearance evidence. Raw IDs can still fragment or swap. The confirmed roster never grows beyond six, and ambiguous unknown fragments remain missing. Reassociated IDs are flagged for review. Coverage reports visibility, **not identity accuracy**.
+
+Manual identity anchors reset the corresponding player's appearance/motion state at an observed frame. A detection cannot belong to two players in that frame. Rebuild uses saved raw player observations and reruns ball, pose, metrics and exports; it does not fabricate missing player boxes. Explicit anchors and subsequent associations are marked in the tracking CSV. Corrections guide future association but cannot guarantee correctness throughout later occlusions. Kills and other human-reviewed stat events are preserved.
 
 ### Ball Detection
 
-The default ball model is `models/ball.pt` when present, otherwise the general YOLO26 sports-ball class. SAHI overlapping tiles preserve more detail for small objects at a significant CPU cost. Temporal association requires repeated observed detections; it does not invent extrapolated ball positions.
+The default is the bundled MIT-licensed `models/vballnet_v4.onnx`, pretrained by Alexander Sigatchov. Input is nine grayscale frames at 512x288; output is nine location heatmaps plus learned radius planes. Weighted component centres are restored to original video pixels. Partial batches are padded at the end without shifting frame numbers; batches are anchored to the source timeline. Isolated teleports can be rejected using both neighbours, preserving real contact turns. Model provenance, revision and SHA-256 are recorded alongside the weights.
 
-If `models/vballnet.onnx` exists, the optional temporal backend uses three consecutive RGB frames. See [models/README.md](models/README.md). It is not enabled without appropriate weights and ONNX Runtime.
+Select the YOLO comparison backend to use `models/ball.pt` or general YOLO26 sports-ball weights, optionally with SAHI tiles. No bright-object fallback is used. The older optional `models/vballnet.onnx` contract is retained if the bundled V4 file is unavailable. See [models/README.md](models/README.md).
 
-The court ball path is explicitly an **image-to-floor projection**, not a recovered airborne XY/3D trajectory. A single image ray cannot uniquely determine a ball's world position without additional constraints.
+The CSV's `court_x_m/court_y_m` remain explicitly **image-to-floor projections**. With valid net calibration, sufficiently long, consistent flight segments may also receive separate `world_x_m/world_y_m/ball_height_m` estimates from a gravity-only model. The map uses accepted flight XY estimates where available, otherwise the clearly labelled floor fallback. These are conditional reconstructions, not triangulation. A single image ray cannot uniquely determine a ball's world position without additional constraints.
 
 ### Movement And Contact Analysis
 
 Five-observation median smoothing operates separately across short contiguous track segments. Distance excludes gaps over 0.25 seconds and steps implying speeds above 10 m/s. Estimates still include detection jitter and ground-contact assumptions.
 
-Contact candidates require upper-body/wrist proximity and a trajectory change. Labels such as set/attack are guesses, not final stat-sheet decisions. Two known-height net points augment the ground homography into a vertical projection. Height is solved analytically, rejected outside 0-4.5 m or with excessive pixel residual, and assumes a known ground point directly under the ball.
+Contact candidates require upper-body/wrist proximity and a trajectory change. Separate local temporal fits estimate incoming/outgoing velocity; time-based suppression selects the best-supported impact frame. Labels such as set/attack are guesses, not final stat-sheet decisions. Two known-height net points augment the ground homography into a vertical projection. Height is solved analytically, rejected outside 0-4.5 m or above 8 px residual, and assumes a known ground point directly under the ball.
+
+Experimental 3D fits solve initial XYZ/velocity under gravity and refine image reprojection with robust nonlinear least squares. At least 12 observations, 0.35 seconds of flight, a nondegenerate solve, physical bounds, low reprojection residual and an image-noise height standard deviation below 0.3 m are required. Accepted fits can cross-check contact height; inconsistent depths/heights are rejected. **That uncertainty is conditional on the model and excludes camera errors, lens distortion, drag/spin and incorrect impact segmentation. It is not a certified accuracy interval.**
 
 Height refers approximately to the **ball centre**, not a precisely measured hand/ball contact surface. Manual ground-point selection improves control but does not remove monocular depth ambiguity.
 
@@ -160,7 +172,7 @@ The default server binds to loopback. It is a local website, **not an authentica
 
 ## Output Files
 
-Each session has independent files in `output/sessions/<UUID>/`:
+Each session stores state in `output/sessions/<UUID>/`. Completed files are in its current `analysis-<generation UUID>/` folder; older sessions may use the session root. The API/download links select the current generation automatically. Ball labels remain in the session root. Previous generations stay on disk for recovery and consume additional space.
 
 | File | Content |
 | --- | --- |
@@ -171,7 +183,7 @@ Each session has independent files in `output/sessions/<UUID>/`:
 | `ball_contacts.csv` | Contact candidates plus subsequent human reviews/manual events |
 | `reviewed_stat_sheet.csv` | Counts from reviewed, classified events only |
 | `top_down_court.png` | Static team path and ball projection |
-| `analysis_manifest.json` | Calibration, matrices, selected roster/settings and limitations |
+| `analysis_manifest.json` | Calibration, matrices, selected roster/settings, identity anchors and limitations |
 | `ball_labels.csv` | Only explicitly human-labelled frames |
 | `analysis.zip` | Available exports bundled |
 
@@ -186,7 +198,14 @@ python -m pytest -q
 python -m ruff check app.py src tests --select F
 ```
 
-The migration was exercised end-to-end on a two-second analysis window of an existing 1920x1080 back-view clip: real neural player/ball inference, six-player locking, CSV/PNG output and browser-playable H.264 export. This is a **functional smoke test, not an accuracy benchmark or a full-match validation**.
+Real tests include a downloaded public indoor back-view clip (991 frames, approximately 33 seconds) and an existing professional back-view clip (717 frames). Detection was run across both full videos, and website analysis/export was exercised over complete remaining-rally intervals rather than only two seconds. Exploratory ball-coordinate and player-identity checks, source hashes, known failures and reproduction commands are in [docs/VALIDATION.md](docs/VALIDATION.md). These are **not held-out full-match or expert-labelled accuracy certifications**.
+
+Fetch and reproduce the online ball comparison:
+
+```powershell
+python tools/fetch_research_sample.py
+python tools/benchmark_footage.py --video sample_data/research_backview.mp4 --output output/online-benchmark --baseline --labels tests/fixtures/online_ball_labels.json
+```
 
 Browser checks (server running):
 
@@ -198,6 +217,8 @@ npm run test:web
 
 `node tools/browser-smoke.mjs --latest` also exercises a completed real-video session created by `tools/smoke_video.py`. Browser screenshots/reports stay in ignored `output/browser-tests/`. Tests cover desktop, 768 px and 390 px layouts, canvas pixels, playback, reviews, exports and refresh.
 
+`node tools/browser-identity.mjs --session VIDEO_UUID --labels tests/fixtures/online_identity_corrections.json` exercises saved corrections and a complete rebuild. This **modifies the test session** and requires the documented public practice clip with the same P1-P6 seed order. Supply corresponding labels for other footage; never reuse another video's pixel coordinates.
+
 For genuine model improvement, label multiple complete videos, including explicit negatives. Export **different videos** into train/validation/test splits to avoid adjacent-frame leakage:
 
 ```powershell
@@ -205,18 +226,18 @@ python -m tools.export_ball_dataset --train TRAIN_VIDEO_UUID --val VAL_VIDEO_UUI
 python tools/train_ball_model.py --data training/ball_dataset/ball.yaml --epochs 100 --device cpu
 ```
 
-Use a GPU device such as `--device 0` for practical training. Inspect exported circular-box labels first; ball radius is manually supplied. Never turn unreviewed frames into negative labels. Compare precision/recall on held-out matches and audit identity swaps and contact-height errors against manual/video reference measurements before promoting weights to `models/ball.pt`. No new trained weights are bundled or claimed here.
+Use a GPU device such as `--device 0` for practical training. Inspect exported circular-box labels first; ball radius is manually supplied. Never turn unreviewed frames into negative labels. Compare precision/recall on held-out matches and audit identity swaps and contact-height errors against reference measurements before promoting weights to `models/ball.pt`. The bundled V4 network is **third-party pretrained**, not newly trained by this project.
 
 ## Limitations
 
 - Fixed-camera, back-view clips with all court corners visible are required. Pans, zooms, cuts and changing lens distortion invalidate the single calibration.
 - Six-player locking limits the roster size; it does not guarantee identity correctness. Similar jerseys, overlapping blockers and long occlusions still cause missed or mistaken associations.
-- Jersey entries are labels, not OCR/ReID training. Substitutions and re-identification after long gaps require another clip/preview.
-- General COCO ball detection is not volleyball-specific training. Motion blur, small balls, occlusion and distant crowds remain difficult. Temporal weights from another dataset also need local validation.
+- Jersey entries are labels, not OCR/ReID training. Identity corrections can reconnect an existing roster player to a detected box after a gap. Undetected/fully occluded players stay missing; substitutions require another clip/preview.
+- The default ball detector is volleyball-trained, but motion blur, occlusion, small balls, different venues and false detections on bodies remain difficult. The author's example may overlap its training data; this is not a clean held-out test.
 - Per-session ball scores cover only reviewed frames and can be biased; they are not a global accuracy certification.
 - Contact guesses require review. Zero confirmed contacts does not prove that no contacts happened.
 - Single-camera ball/contact-height estimates depend on camera angle, correct net endpoints, calibration quality, assumed ground position and detection quality. Small reprojection error is not proof of metric accuracy.
-- Airborne ball floor projections and airborne player feet are not true ground positions.
+- Airborne ball floor projections and airborne player feet are not true ground positions. Gravity fits are conditional, can be absent entirely on difficult footage, and are not validated with real-world 3D reference measurements.
 - Jump height is unavailable in the active workflow. Speed/distance are approximate, not biomechanics measurements.
 - CPU inference, tiled detection and re-encoding are slow. Start with a short rally or a short analysis duration.
 - Cancellation is cooperative between inference frames; model loading and final encoding may finish before cancellation is observed.
@@ -225,7 +246,7 @@ Use a GPU device such as `--device 0` for practical training. Inspect exported c
 
 ## Research And Future Improvements
 
-The implementation decisions and source comparisons are documented in [docs/RESEARCH.md](docs/RESEARCH.md). Priorities are volleyball-specific held-out evaluation, identity-correction timelines, trained jersey recognition, multi-camera or physics-constrained 3D reconstruction, better rally/action models and longer-match performance testing.
+The implementation decisions and source comparisons are documented in [docs/RESEARCH.md](docs/RESEARCH.md). Priorities are volleyball-specific held-out evaluation, learned sports ReID and legibility-aware jersey recognition, better occlusion detection, calibrated multi-camera/reference height validation, rally/action models and longer-match performance testing.
 
 ## Author
 
