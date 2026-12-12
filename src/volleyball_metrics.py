@@ -183,6 +183,10 @@ def estimate_ball_record(
     }
 
 
+def contact_distance_limit(height, pose_hands):
+    return max(10.0, height * (0.26 if pose_hands else 0.22))
+
+
 def estimate_contacts(
     player_df: pd.DataFrame,
     ball_df: pd.DataFrame,
@@ -298,7 +302,7 @@ def estimate_contacts(
             hand_distance = min(
                 float(np.linalg.norm(ball_pixel - hand)) for hand in hands
             )
-            threshold = max(10.0, bbox_height * (0.26 if pose_hands else 0.22))
+            threshold = contact_distance_limit(bbox_height, pose_hands)
             if hand_distance <= threshold:
                 candidates.append(
                     (hand_distance / threshold, hand_distance, pose_hands, player)

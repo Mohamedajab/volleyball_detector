@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from .detection import estimate_pose_features
+from .volleyball_metrics import contact_distance_limit
 
 
 def enrich_hands_near_ball(
@@ -40,10 +41,6 @@ def enrich_hands_near_ball(
                     (position + 1) / len(wanted_frames),
                     f"Pose analysis: frame {frame_number}",
                 )
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_number)
-            ok, frame = cap.read()
-            if not ok:
-                continue
             ball = balls[frame_number]
             ball_pixel = np.array([ball.ball_center_x, ball.ball_center_y])
             ranked = []
@@ -54,8 +51,40 @@ def enrich_hands_near_ball(
                 ranked.append(
                     (float(np.linalg.norm(ball_pixel - hand_region)) / height, index)
                 )
+            # Contacts compare the ball with wrists in the same or adjacent frame.
+            # A pose predicted inside this crop cannot reach a more distant ball.
+            nearby_balls = [
+                balls[n]
+                for n in (frame_number - 1, frame_number, frame_number + 1)
+                if n in balls
+            ]
+            frame = None
             for _, index in sorted(ranked)[:max_players_per_frame]:
                 row = output.loc[index]
+                radius = contact_distance_limit(row.bbox_y2 - row.bbox_y1, True) + 2
+                if all(
+                    np.hypot(
+                        max(
+                            row.bbox_x1 - b.ball_center_x,
+                            0,
+                            b.ball_center_x - row.bbox_x2,
+                        ),
+                        max(
+                            row.bbox_y1 - b.ball_center_y,
+                            0,
+                            b.ball_center_y - row.bbox_y2,
+                        ),
+                    )
+                    > radius
+                    for b in nearby_balls
+                ):
+                    continue
+                if frame is None:
+                    if int(cap.get(cv2.CAP_PROP_POS_FRAMES)) != frame_number:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_number)
+                    ok, frame = cap.read()
+                    if not ok:
+                        break
                 features = estimate_pose_features(
                     pose_model,
                     frame,

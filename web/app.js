@@ -348,6 +348,9 @@ async function loadFrame(number) {
     state.jerseys = ["", "", "", "", "", ""];
   }
   state.frame = number;
+  state.identityCandidates = [];
+  state.identitySelection = null;
+  $("#save-identity").disabled = true;
   $("#frame-number").value = number;
   $("#frame-slider").value = number;
   $("#time-label").textContent = timestamp(number / state.session.metadata.fps);
@@ -365,8 +368,6 @@ async function loadFrame(number) {
   });
   if (request !== frameRequest) return;
   $("#frame-image").src = image.src;
-  state.identityCandidates = [];
-  state.identitySelection = null;
   if (state.tool === "identity") {
     const candidates = await api(url(`/candidates?number=${number}`));
     if (request !== frameRequest) return;
@@ -686,6 +687,7 @@ function prepareResults() {
       state.trackingFrames.set(row.frame_number, []);
     state.trackingFrames.get(row.frame_number).push(row);
   }
+  populateTrackingGaps();
   state.ballFrames = new Map(
     r.ball.map((b) => [
       b.frame_number,
@@ -894,7 +896,7 @@ canvas.onclick = safe((e) => {
     state.measurement.push(p);
   else if (state.tool === "label") state.ballPoint = p;
   else if (state.tool === "identity") {
-    const hit = state.identityCandidates
+    const hits = state.identityCandidates
       .filter(
         (r) =>
           p[0] >= r.bbox_x1 &&
@@ -906,8 +908,9 @@ canvas.onclick = safe((e) => {
         (a, b) =>
           (a.bbox_x2 - a.bbox_x1) * (a.bbox_y2 - a.bbox_y1) -
           (b.bbox_x2 - b.bbox_x1) * (b.bbox_y2 - b.bbox_y1),
-      )[0];
-    state.identitySelection = hit?.track_id ?? null;
+      );
+    const current = hits.findIndex((r) => r.track_id === state.identitySelection);
+    state.identitySelection = hits.length ? hits[(current + 1) % hits.length].track_id : null;
   } else if (state.tool === "roster" && !state.session.roster) {
     const hit = frameRows()
       .filter(
@@ -1122,7 +1125,34 @@ video.addEventListener("timeupdate", () => {
   draw();
 });
 $("#selected-player").onchange = () => draw();
-$("#identity-player").onchange = () => draw();
+function populateTrackingGaps() {
+  const select = $("#identity-gaps");
+  const player = $("#identity-player").value;
+  const result = state.results;
+  const frames = result.tracking
+    .filter((row) => row.roster_id === player)
+    .map((row) => row.frame_number)
+    .sort((a, b) => a - b);
+  let next = result.analysed_start_frame;
+  const options = [];
+  for (const frame of [...frames, result.analysed_end_frame]) {
+    if (frame > next) {
+      const seconds = (frame - next) / state.session.metadata.fps;
+      options.push(new Option(`Frames ${next}-${frame - 1} (${seconds.toFixed(2)}s)`, String(next)));
+    }
+    next = Math.max(next, frame + 1);
+  }
+  select.replaceChildren(new Option(options.length ? "Choose a gap" : "No gaps", ""), ...options);
+  select.disabled = !options.length;
+}
+$("#identity-player").onchange = () => {
+  state.identitySelection = null;
+  populateTrackingGaps();
+  draw();
+};
+$("#identity-gaps").onchange = safe(async (e) => {
+  if (e.target.value) await loadFrame(Number(e.target.value));
+});
 $("#save-identity").onclick = safe(async () => {
   if (state.identitySelection == null) return;
   state.session.identity_anchors = await api(url("/identity"), "PUT", {
@@ -1147,6 +1177,7 @@ $("#identity-history").onchange = safe(async (e) => {
   if (!e.target.value) return;
   const [frame, player] = e.target.value.split("/");
   $("#identity-player").value = player;
+  populateTrackingGaps();
   await loadFrame(Number(frame));
 });
 $("#rebuild-identities").onclick = safe(async () => {

@@ -50,6 +50,8 @@ Exact synthetic trajectories test numerical recovery; short, unobservable and in
 
 ## Functional Checks
 
+The wrist-inference reach filter was replayed on the saved player and ball observations from both clips, using cached wrist predictions for retained crops. It selected 144 of 1,406 previous pose calls on the corrected practice session and 91 of 850 on the match session. Recomputing contacts yielded identical rows for all five practice candidates and all three match candidates. These counts measure inference work. End-to-end runtime also includes player tracking, ball inference and video encoding.
+
 - Full suite: 52 tests passed, including exclusive manual anchors, invalid-correction rejection, fresh-ID guards and generation publication. Tracker/API tests also passed after the confidence setting was connected to per-job tracker configuration.
 - `python -m compileall -q .` and Ruff undefined-name/import checks passed.
 - Actual website upload, calibration, full remaining-rally processing and MP4/CSV/PNG generation were exercised.

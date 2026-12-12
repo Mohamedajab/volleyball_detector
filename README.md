@@ -39,6 +39,7 @@ Inspired by platforms such as Balltime, this is an academic/portfolio implementa
 8. Choose a highlighted player and analysis duration. A duration of 0 processes the remaining video from the calibration frame.
 9. Generate analysis. Scrub the annotated video and inspect the court map, movement table and coverage.
 10. When an identity switches, choose the person-check icon, select P1-P6, click that player's detected box and save the identity. Repeat at later failures as necessary, then rebuild analysis. Saved corrections can be revisited or removed. Missing detections cannot be restored by this tool.
+    In Identity mode, choose a tracking gap to seek its first missing frame. Click again where player boxes overlap to cycle through the observed detections.
 11. Review contact candidates, correct their player/event, and check Reviewed. Add missed stat events manually. Height mode needs both net endpoints; mark the ball centre and its assumed vertical ground point.
 12. Export the results. Ball-label mode supports visible ball centres and explicitly reviewed invisible frames.
 

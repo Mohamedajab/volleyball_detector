@@ -3,6 +3,41 @@ import pandas as pd
 from src.volleyball_metrics import estimate_contacts
 
 
+def test_pose_gate_keeps_adjacent_frame_contact_and_skips_distant_player(monkeypatch):
+    from unittest.mock import Mock
+    from src import pose_enrichment as pose
+
+    capture = Mock()
+    capture.get.return_value = 10
+    capture.read.return_value = (True, np.zeros((100, 100, 3), np.uint8))
+    predict = Mock(return_value={"left_wrist_x": 20})
+    monkeypatch.setattr(pose.cv2, "VideoCapture", lambda _: capture)
+    monkeypatch.setattr(pose, "estimate_pose_features", predict)
+    players = pd.DataFrame(
+        [
+            dict(
+                frame_number=10,
+                bbox_x1=x,
+                bbox_y1=0,
+                bbox_x2=x + 20,
+                bbox_y2=50,
+                bbox_center_x=x + 10,
+            )
+            for x in [0, 70]
+        ]
+    )
+    balls = pd.DataFrame(
+        [
+            dict(frame_number=n, ball_center_x=x, ball_center_y=y)
+            for n, x, y in [(10, 50, 95), (11, 24, 40)]
+        ]
+    )
+    result = pose.enrich_hands_near_ball("unused", players, balls, object())
+    predict.assert_called_once()
+    assert result.left_wrist_x.iloc[0] == 20
+    assert np.isnan(result.left_wrist_x.iloc[1])
+
+
 def test_contact_requires_hand_proximity_and_reports_calibrated_height():
     players = pd.DataFrame(
         [
